@@ -1,5 +1,7 @@
-/* ===== Service Worker لنسخة الصفحة الواحدة على GitHub Pages ===== */
-var CACHE = 'grades-converter-page-v2';
+/* ===== Service Worker لنسخة الصفحة الواحدة على GitHub Pages =====
+   الصفحة نفسها بتتجاب من الشبكة الأول (عشان أي تحديث يوصل على طول)،
+   والكاش بيشتغل بس لما النت يقطع. */
+var CACHE = 'grades-converter-page-v3';
 var ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', function (event) {
@@ -25,6 +27,24 @@ self.addEventListener('fetch', function (event) {
   var url;
   try { url = new URL(request.url); } catch (e) { return; }
   if (url.origin !== self.location.origin) return;
+
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request).then(function (response) {
+        if (response && response.ok) {
+          var copy = response.clone();
+          caches.open(CACHE).then(function (cache) { cache.put('./index.html', copy); });
+        }
+        return response;
+      }).catch(function () {
+        return caches.match('./index.html').then(function (hit) {
+          return hit || caches.match('./');
+        });
+      })
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(request, { ignoreSearch: true }).then(function (hit) {
       if (hit) return hit;
@@ -34,8 +54,6 @@ self.addEventListener('fetch', function (event) {
           caches.open(CACHE).then(function (cache) { cache.put(request, copy); });
         }
         return response;
-      }).catch(function () {
-        return caches.match('./index.html');
       });
     })
   );
