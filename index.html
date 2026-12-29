@@ -337,6 +337,25 @@ main{padding:16px 16px 8px}
 .lock-line b{color:#5c4410}
 .wchip.is-locked{background:#fdf6e8;border-color:#e7cf9b;color:#7a5a12}
 .wchip .wtag{font-size:10.5px;font-weight:800;background:var(--accent);color:#fff;border-radius:6px;padding:1px 5px;margin-inline-start:3px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.class-pick{
+  display:flex;align-items:center;gap:8px;width:100%;margin-top:10px;
+  background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);color:#fff;
+  border-radius:14px;padding:10px 14px;font-weight:800;text-align:right;
+}
+.class-pick:active{background:rgba(255,255,255,.24)}
+.class-pick-tag{font-size:12px;font-weight:700;opacity:.85;flex:none}
+.class-pick-name{font-size:16px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.class-pick-count{font-size:12px;font-weight:700;background:rgba(255,255,255,.2);border-radius:999px;padding:3px 9px;flex:none}
+.class-pick-arrow{font-size:12px;opacity:.85;flex:none}
+.picker-search{width:100%;padding:11px 14px;border:1px solid var(--line);border-radius:12px;font-size:15px;margin-bottom:10px;background:var(--surface-2)}
+.picker-list{max-height:58vh;overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--surface-2)}
+.picker-row{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;background:none;border:0;border-bottom:1px solid var(--line);text-align:right;font-weight:700}
+.picker-row:last-child{border-bottom:0}
+.picker-row.is-active{background:var(--brand-soft)}
+.picker-name{flex:1;font-size:15px}
+.picker-count{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
+.picker-badge{font-size:11px;font-weight:800;background:var(--brand);color:#fff;border-radius:8px;padding:2px 7px;flex:none}
 .storage-notice{
   margin:10px 12px 0;padding:10px 12px;border-radius:12px;font-size:12.5px;line-height:1.55;font-weight:600;
   background:#fdf6e8;color:#7a5a12;border:1px solid #e7cf9b;
@@ -443,9 +462,13 @@ main{padding:16px 16px 8px}
     </div>
 
     <div class="class-bar">
-      <label for="classSelect">الفصل</label>
-      <select id="classSelect" aria-label="اختيار الفصل"></select>
-      <span id="classMeta" class="class-meta"></span>
+      <button type="button" class="class-pick" id="classPick" aria-haspopup="dialog">
+        <span class="class-pick-tag">الفصل</span>
+        <span class="class-pick-name" id="classPickName">—</span>
+        <span class="class-pick-count" id="classPickCount"></span>
+        <span class="class-pick-arrow" aria-hidden="true">▾</span>
+      </button>
+      <select id="classSelect" class="sr-only" aria-hidden="true" tabindex="-1"></select>
     </div>
   </header>
 
@@ -1939,12 +1962,64 @@ window.__SINGLE_FILE__ = true;
 
   function renderClassSelect() {
     var select = $('#classSelect');
-    select.innerHTML = state.classes.map(function (cls) {
-      return '<option value="' + esc(cls.id) + '">' + esc(cls.name) + '</option>';
-    }).join('');
-    if (activeClass()) select.value = activeClass().id;
+    if (select) {
+      select.innerHTML = state.classes.map(function (cls) {
+        return '<option value="' + esc(cls.id) + '">' + esc(cls.name) + '</option>';
+      }).join('');
+      if (activeClass()) select.value = activeClass().id;
+    }
     var cls = activeClass();
-    $('#classMeta').textContent = cls ? studentsOf(cls.id).length + ' طالب' : '';
+    var nameEl = $('#classPickName');
+    var countEl = $('#classPickCount');
+    if (nameEl) nameEl.textContent = cls ? cls.name : 'مفيش فصول';
+    if (countEl) countEl.textContent = cls ? studentsOf(cls.id).length + ' طالب' : '';
+  }
+
+  /* قائمة اختيار الفصل — شيت ظاهر على الموبايل بدل القائمة المنسدلة */
+  function openClassPicker() {
+    if (!state.classes.length) { toast('مفيش فصول'); return; }
+    var body = '' +
+      '<input class="picker-search" id="pickerSearch" type="search" placeholder="ابحث باسم الفصل…" autocomplete="off" />' +
+      '<div class="picker-list" id="pickerList"></div>';
+
+    var root = openModal({ title: 'اختار الفصل', body: body, actions: [{ id: 'cancel', label: 'إغلاق' }] });
+    var search = $('#pickerSearch', root);
+    var list = $('#pickerList', root);
+    var currentId = activeClass() ? activeClass().id : null;
+
+    function paint() {
+      var query = search.value.trim().toLowerCase();
+      var items = state.classes.filter(function (cls) {
+        return !query || cls.name.toLowerCase().indexOf(query) > -1;
+      });
+      if (!items.length) {
+        list.innerHTML = '<p class="empty" style="padding:16px">مفيش فصل بالاسم ده.</p>';
+        return;
+      }
+      list.innerHTML = items.map(function (cls) {
+        var count = studentsOf(cls.id).length;
+        return '<button type="button" class="picker-row' + (cls.id === currentId ? ' is-active' : '') + '" data-pick="' + esc(cls.id) + '">' +
+          '<span class="picker-name">' + esc(cls.name) + '</span>' +
+          (cls.id === currentId ? '<span class="picker-badge">الحالي</span>' : '') +
+          '<span class="picker-count">' + count + ' طالب</span>' +
+          '</button>';
+      }).join('');
+    }
+
+    search.addEventListener('input', paint);
+    list.addEventListener('click', function (event) {
+      var row = event.target.closest('[data-pick]');
+      if (!row) return;
+      state.activeClassId = row.getAttribute('data-pick');
+      try { localStorage.setItem(STORE_KEY, state.activeClassId); } catch (e) { /* ignore */ }
+      state.query = '';
+      var searchInput = $('#searchInput');
+      if (searchInput) searchInput.value = '';
+      closeModal();
+      renderAll();
+    });
+
+    paint();
   }
 
   function renderStudents() {
@@ -3263,6 +3338,9 @@ window.__SINGLE_FILE__ = true;
     $$('.tab').forEach(function (tab) {
       tab.addEventListener('click', function () { showView(tab.getAttribute('data-view')); });
     });
+
+    var pickBtn = $('#classPick');
+    if (pickBtn) pickBtn.addEventListener('click', openClassPicker);
 
     $('#classSelect').addEventListener('change', function (event) {
       state.activeClassId = event.target.value;
