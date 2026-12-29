@@ -1,5 +1,5 @@
 /* ===== Service Worker لنسخة الصفحة الواحدة على GitHub Pages ===== */
-var CACHE = 'grades-converter-page-v1';
+var CACHE = 'grades-converter-page-v2';
 var ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', function (event) {
