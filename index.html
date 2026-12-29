@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>محوّل الدرجات — </title>
+<title>محوّل الدرجات</title>
 <meta name="description" content="تطبيق محوّل الدرجات: يسجّل درجة مستوى من 10 ويحوّلها إلى كشف من 70." />
 <meta name="theme-color" content="#0f5c4f" />
 <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMGY1YzRmIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTc4YzZlIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+CiAgPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9InVybCgjZykiLz4KICA8dGV4dCB4PSIzMiIgeT0iNDAiIGZvbnQtZmFtaWx5PSJBcmlhbCwgSGVsdmV0aWNhLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjI2IiBmb250LXdlaWdodD0iYm9sZCIgZmlsbD0iI2ZmZmZmZiIgdGV4dC1hbmNob3I9Im1pZGRsZSI+NzA8L3RleHQ+CiAgPHJlY3QgeD0iMjAiIHk9IjQ2IiB3aWR0aD0iMjQiIGhlaWdodD0iNCIgcng9IjIiIGZpbGw9IiNjOTkyMmIiLz4KPC9zdmc+Cg==" />
@@ -377,6 +377,7 @@ main{padding:16px 16px 8px}
   .ps-page{width:100%}
   .ps-head{text-align:center;border-bottom:2px solid #0f5c4f;padding-bottom:6px;margin-bottom:8px}
   .ps-school{font-size:13pt;font-weight:800;margin:0}
+  .ps-org{font-size:10.5pt;font-weight:600;margin:2px 0 0;color:#44524f}
   .ps-title{font-size:15pt;font-weight:800;margin:2px 0 4px;letter-spacing:.3px}
   .ps-meta{display:flex;justify-content:space-between;gap:8px;font-size:10pt;font-weight:600;color:#243}
   .ps-table{width:100%;border-collapse:collapse;font-size:10pt}
@@ -495,6 +496,10 @@ main{padding:16px 16px 8px}
           <input id="setSchool" type="text" autocomplete="off" />
         </label>
         <label class="field">
+          <span>الإدارة التعليمية (تظهر تحت اسم المدرسة)</span>
+          <input id="setAuthority" type="text" autocomplete="off" placeholder="إدارة الفشن التعليمية" />
+        </label>
+        <label class="field">
           <span>العام الدراسي</span>
           <input id="setYear" type="text" dir="ltr" autocomplete="off" placeholder="2026 / 2027" />
         </label>
@@ -528,7 +533,7 @@ main{padding:16px 16px 8px}
         <button class="btn btn-danger btn-block" id="btnWipe" type="button">حذف كل البيانات</button>
       </div>
 
-      <p class="version">الإصدار 1.0 — </p>
+      <p class="version">الإصدار 1.0</p>
     </section>
 
   </main>
@@ -1327,7 +1332,7 @@ window.__SINGLE_FILE__ = true;
       'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" ' +
       'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
       '<dc:title>' + escXml(spec.title || sheetName) + '</dc:title>' +
-      '<dc:creator>محوّل الدرجات — </dc:creator>' +
+      '<dc:creator>محوّل الدرجات</dc:creator>' +
       '<cp:lastModifiedBy>محوّل الدرجات</cp:lastModifiedBy>' +
       '<dcterms:created xsi:type="dcterms:W3CDTF">' + now + '</dcterms:created>' +
       '<dcterms:modified xsi:type="dcterms:W3CDTF">' + now + '</dcterms:modified>' +
@@ -1658,7 +1663,8 @@ window.__SINGLE_FILE__ = true;
   ];
 
   var DEFAULT_SETTINGS = {
-    schoolName: '',
+    schoolName: 'مدرسة سعد بن أبي وقاص الرسمية للغات',
+    authority: 'إدارة الفشن التعليمية',
     year: '2026 / 2027',
     teacherName: ''
   };
@@ -1803,10 +1809,9 @@ window.__SINGLE_FILE__ = true;
   }
 
   function renderHeader() {
-    var cls = activeClass();
     var school = (state.settings.schoolName || '').trim();
-    var sub = school;
-    if (cls) sub = school ? school + ' — ' + cls.name : cls.name;
+    var authority = (state.settings.authority || '').trim();
+    var sub = [school, authority].filter(Boolean).join(' — ');
     $('#brandSub').textContent = sub || 'أضف اسم المدرسة من الإعدادات';
   }
 
@@ -1955,6 +1960,7 @@ window.__SINGLE_FILE__ = true;
 
   function renderSettingsForm() {
     $('#setSchool').value = state.settings.schoolName || '';
+    $('#setAuthority').value = state.settings.authority || '';
     $('#setYear').value = state.settings.year || '';
     $('#setTeacher').value = state.settings.teacherName || '';
   }
@@ -2394,6 +2400,7 @@ window.__SINGLE_FILE__ = true;
     var rows = [];
     var lastCol = 6;   // 7 أعمدة: م، الاسم، 4 بنود، المجموع
     rows.push([{ v: (state.settings.schoolName || '').trim(), s: 1 }]);
+    rows.push([{ v: (state.settings.authority || '').trim(), s: 2 }]);
     rows.push([{ v: 'كشف درجات الطلاب — ' + cls.name + (cls.subject ? ' — ' + cls.subject : ''), s: 7 }]);
     rows.push([
       { v: 'العام الدراسي: ' + String(state.settings.year || '').replace(/\s*[\/\-]\s*/g, '/'), s: 2 },
@@ -2421,8 +2428,9 @@ window.__SINGLE_FILE__ = true;
     var merges = [
       'A1:' + colLetter(lastCol) + '1',
       'A2:' + colLetter(lastCol) + '2',
-      'A3:D3',
-      'E3:' + colLetter(lastCol) + '3',
+      'A3:' + colLetter(lastCol) + '3',
+      'A4:D4',
+      'E4:' + colLetter(lastCol) + '4',
       'A' + footerIndex + ':C' + footerIndex
     ];
 
@@ -2432,7 +2440,7 @@ window.__SINGLE_FILE__ = true;
       cols: [{ width: 5 }, { width: 32 }, { width: 17 }, { width: 13 }, { width: 16 }, { width: 18 }, { width: 13 }],
       rows: rows,
       merges: merges,
-      freezeRows: 5
+      freezeRows: 6
     };
   }
 
@@ -2496,6 +2504,7 @@ window.__SINGLE_FILE__ = true;
       '<div class="ps-page">' +
         '<header class="ps-head">' +
           '<p class="ps-school">' + esc(state.settings.schoolName || '') + '</p>' +
+          (state.settings.authority ? '<p class="ps-org">' + esc(state.settings.authority) + '</p>' : '') +
           '<h1 class="ps-title">كشف درجات الطلاب' + (cls.subject ? ' — ' + esc(cls.subject) : '') + '</h1>' +
           '<div class="ps-meta">' +
             '<span>الفصل: ' + esc(cls.name) + '</span>' +
@@ -2986,6 +2995,7 @@ window.__SINGLE_FILE__ = true;
       event.preventDefault();
       var value = {
         schoolName: $('#setSchool').value.trim(),
+        authority: $('#setAuthority').value.trim(),
         year: $('#setYear').value.trim(),
         teacherName: $('#setTeacher').value.trim()
       };
