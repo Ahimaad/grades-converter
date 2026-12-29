@@ -337,6 +337,17 @@ main{padding:16px 16px 8px}
 .lock-line b{color:#5c4410}
 .wchip.is-locked{background:#fdf6e8;border-color:#e7cf9b;color:#7a5a12}
 .wchip .wtag{font-size:10.5px;font-weight:800;background:var(--accent);color:#fff;border-radius:6px;padding:1px 5px;margin-inline-start:3px}
+.plan-summary{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.plan-summary span{font-size:12.5px;font-weight:700;background:var(--brand-soft);color:var(--brand);border-radius:999px;padding:5px 10px}
+.plan-summary b{font-size:14px}
+.plan-list{max-height:230px;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.plan-row{display:flex;justify-content:space-between;gap:8px;padding:8px 12px;font-size:13.5px;border-bottom:1px solid var(--line)}
+.plan-row:last-child{border-bottom:0}
+.plan-row.is-new{background:#fdf6e8}
+.plan-name{font-weight:700}
+.plan-count{color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
+.progress{height:10px;border-radius:999px;background:var(--line);overflow:hidden;margin-top:12px}
+.progress span{display:block;height:100%;width:0;background:var(--brand);transition:width .2s ease}
 .export-hint{font-size:12.5px;color:var(--muted);line-height:1.55;margin:-4px 0 12px}
 .card-note{font-size:12.5px;color:var(--muted);line-height:1.55;margin:-4px 0 12px}
 .total-line{
@@ -513,7 +524,9 @@ main{padding:16px 16px 8px}
       <div class="card">
         <h3>التصدير والنسخ الاحتياطي</h3>
         <p class="card-note">عايز تشتغل على جهاز تاني؟ صدّر ملف JSON من هنا، افتح التطبيق على الجهاز التاني، واضغط «استيراد نسخة JSON» — هتلاقي نفس الفصول والطلاب والدرجات.</p>
-        <button class="btn btn-block" id="btnImport" type="button">استيراد أسماء من Excel</button>
+        <button class="btn btn-block btn-primary" id="btnImportClasses" type="button">استيراد قوائم الفصول من Excel</button>
+        <input type="file" id="classesInput" accept=".xlsx,.xlsm" hidden />
+        <button class="btn btn-block" id="btnImport" type="button">استيراد أسماء من Excel (ورقة واحدة)</button>
         <button class="btn btn-block" id="btnBackup" type="button">تصدير ملف JSON (كل البيانات)</button>
         <button class="btn btn-block" id="btnRestore" type="button">استيراد نسخة JSON</button>
         <button class="btn btn-block" id="btnSeedClasses" type="button">إضافة الفصول الدراسية (٢٨ فصل)</button>
@@ -1014,6 +1027,8 @@ window.__SINGLE_FILE__ = true;
     addDefaultClasses: addDefaultClasses,
     defaultClassNames: defaultClassNames,
     mergeBackup: mergeBackup,
+    sameClassName: sameClass,
+    normalizeName: normalizeName,
     exportBackup: exportBackup,
     restoreBackup: restoreBackup,
     clearAll: clearAll
@@ -2809,6 +2824,244 @@ window.__SINGLE_FILE__ = true;
     });
   }
 
+  /* ------------------------- استيراد قوائم الفصول من Excel ------------------------- */
+  var GRADE_ORDINALS = ['الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس'];
+  var PREP_ORDINALS = ['أولى', 'ثانية', 'ثالثة'];
+  var SECTION_LETTERS = ['أ', 'ب', 'ج', 'د', 'هـ', 'و'];
+
+  function latinDigits(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u0660-\u0669]/g, function (d) { return String(d.charCodeAt(0) - 0x0660); })
+      .replace(/[\u06F0-\u06F9]/g, function (d) { return String(d.charCodeAt(0) - 0x06F0); });
+  }
+
+  function gradeLabelFromSheet(sheetName) {
+    var key = latinDigits(sheetName).toLowerCase().replace(/[._\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    var m;
+    if ((m = /^(?:pri|primary|p|ابتدائي|الابتدائي)\s*([1-6])/.exec(key)) || (m = /([1-6])\s*(?:pri|primary|ابتدائي)/.exec(key))) {
+      return GRADE_ORDINALS[Number(m[1]) - 1] + ' الابتدائي';
+    }
+    if ((m = /^(?:prep|preparatory|اعدادي|إعدادي)\s*([1-3])/.exec(key)) || (m = /([1-3])\s*(?:prep|preparatory|اعدادي|إعدادي)/.exec(key))) {
+      return PREP_ORDINALS[Number(m[1]) - 1] + ' إعدادي';
+    }
+    if ((m = /^(?:sec|secondary|ثانوي|الثانوي)\s*([1-3])/.exec(key)) || (m = /([1-3])\s*(?:sec|secondary|ثانوي)/.exec(key))) {
+      return PREP_ORDINALS[Number(m[1]) - 1] + ' ثانوي';
+    }
+    return String(sheetName || '').trim() || 'فصل';
+  }
+
+  function sectionLetter(value) {
+    var raw = latinDigits(value).trim();
+    if (!raw) return '';
+    var digits = /^(\d+)/.exec(raw);
+    if (digits) {
+      var index = Number(digits[1]) - 1;
+      return index >= 0 && index < SECTION_LETTERS.length ? SECTION_LETTERS[index] : raw;
+    }
+    if (raw.length === 1) {
+      var pos = 'ABCDEF'.indexOf(raw.toUpperCase());
+      if (pos > -1) return SECTION_LETTERS[pos];
+    }
+    return raw;
+  }
+
+  function planFromSheets(sheets) {
+    var plan = [];
+    sheets.forEach(function (sheet) {
+      var rows = (sheet.rows || []).filter(function (row) {
+        return row && row.some(function (cell) { return String(cell || '').trim(); });
+      });
+      if (rows.length < 2) return;
+
+      var header = rows[0] || [];
+      var nameCol = -1;
+      var sectionCol = -1;
+      header.forEach(function (cell, index) {
+        var text = String(cell || '').trim();
+        if (nameCol < 0 && /اسم|name/i.test(text)) nameCol = index;
+        if (sectionCol < 0 && /فصل|شعبة|section|class|group/i.test(text)) sectionCol = index;
+      });
+
+      if (nameCol < 0) {
+        var width = 0;
+        rows.forEach(function (row) { width = Math.max(width, row.length); });
+        var best = -1;
+        var bestScore = 0;
+        for (var c = 0; c < width; c++) {
+          var score = 0;
+          for (var r = 1; r < rows.length; r++) {
+            if (GXLSX.isNameLike(rows[r][c])) score += 1;
+          }
+          if (score > bestScore) { bestScore = score; best = c; }
+        }
+        nameCol = best;
+      }
+      if (nameCol < 0) return;
+
+      var buckets = {};
+      var order = [];
+      for (var i = 1; i < rows.length; i++) {
+        var raw = rows[i][nameCol];
+        if (!GXLSX.isNameLike(raw)) continue;
+        var name = GXLSX.cleanName(raw);
+        if (!name) continue;
+        var letter = sectionCol > -1 ? sectionLetter(rows[i][sectionCol]) : '';
+        if (!buckets[letter]) { buckets[letter] = []; order.push(letter); }
+        buckets[letter].push(name);
+      }
+
+      var grade = gradeLabelFromSheet(sheet.name);
+      order.sort().forEach(function (letter) {
+        plan.push({
+          name: letter ? grade + ' / ' + letter : grade,
+          students: buckets[letter]
+        });
+      });
+    });
+    return plan;
+  }
+
+  function openSchoolExcelImport(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      GXLSX.readSheets(reader.result).then(function (sheets) {
+        var plan = planFromSheets(sheets);
+        if (!plan.length) { toast('مفيش أسماء في الملف ده'); return; }
+        showSchoolPlan(plan, sheets.length);
+      }).catch(function (err) { toast('مش قادر أقرأ الملف: ' + err.message); });
+    };
+    reader.onerror = function () { toast('مش قادر أفتح الملف'); };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function showSchoolPlan(plan, sheetCount) {
+    var classes = state.classes.slice();
+    var totals = { matched: 0, created: 0, students: 0, duplicates: 0 };
+
+    var rows = plan.map(function (item) {
+      var found = null;
+      for (var i = 0; i < classes.length; i++) {
+        if (DB.sameClassName(classes[i].name, item.name)) { found = classes[i]; break; }
+      }
+      var existing = {};
+      if (found) {
+        studentsOf(found.id).forEach(function (student) {
+          existing[DB.normalizeName(student.name)] = true;
+        });
+        totals.matched += 1;
+      } else {
+        totals.created += 1;
+      }
+      var fresh = item.students.filter(function (name) {
+        var key = DB.normalizeName(name);
+        if (existing[key]) return false;
+        existing[key] = true;
+        return true;
+      });
+      totals.students += fresh.length;
+      totals.duplicates += item.students.length - fresh.length;
+      return { name: item.name, students: fresh, isNew: !found, total: item.students.length };
+    });
+
+    var listHtml = rows.map(function (row) {
+      return '<li class="plan-row' + (row.isNew ? ' is-new' : '') + '">' +
+        '<span class="plan-name">' + esc(row.name) + (row.isNew ? ' <span class="pill pill-soft">فصل جديد</span>' : '') + '</span>' +
+        '<span class="plan-count">' + row.students.length + ' طالب</span>' +
+        '</li>';
+    }).join('');
+
+    var body = '' +
+      '<p class="modal-note">الملف فيه <b>' + sheetCount + '</b> ورقة، وطلع منها <b>' + plan.length + '</b> فصل.</p>' +
+      '<div class="plan-summary">' +
+        '<span>هيتضاف <b>' + totals.students + '</b> طالب</span>' +
+        '<span>' + totals.matched + ' فصل موجود هيتملى</span>' +
+        '<span>' + totals.created + ' فصل جديد</span>' +
+      '</div>' +
+      (totals.duplicates ? '<p class="wlock-note">' + totals.duplicates + ' اسم موجود بالفعل وهيتجاهل (مفيش تكرار).</p>' : '') +
+      '<ul class="plan-list">' + listHtml + '</ul>' +
+      '<div class="progress" id="importProgress" hidden><span id="importBar"></span></div>' +
+      '<p class="bulk-hint" id="importHint"></p>';
+
+    var root = openModal({
+      title: 'استيراد قوائم الفصول',
+      body: body,
+      actions: [
+        { id: 'run', label: 'ابدأ الاستيراد', cls: 'btn-primary' },
+        { id: 'cancel', label: 'إلغاء' }
+      ]
+    });
+
+    var bar = $('#importBar', root);
+    var progress = $('#importProgress', root);
+    var hint = $('#importHint', root);
+
+    root.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-act]');
+      if (!button) return;
+      var act = button.getAttribute('data-act');
+      if (act === 'cancel') { closeModal(); return; }
+      if (act !== 'run') return;
+
+      button.disabled = true;
+      progress.hidden = false;
+      var done = 0;
+      var addedStudents = 0;
+      var addedClasses = 0;
+
+      // دفعات صغيرة عشان الملف الكبير يخلص بسرعة مع شريط تقدم حقيقي
+      var chunks = [];
+      var chunkSize = 4;
+      for (var ci = 0; ci < rows.length; ci += chunkSize) {
+        chunks.push(rows.slice(ci, ci + chunkSize));
+      }
+
+      var chain = Promise.resolve();
+      chunks.forEach(function (chunk) {
+        chain = chain.then(function () {
+          var payload = { classes: [], students: [] };
+          var stamp = Date.now();
+          chunk.forEach(function (row, index) {
+            var classId = DB.uid();
+            payload.classes.push({
+              id: classId, name: row.name, subject: 'English', total: 70,
+              weights: Object.assign({}, DB.DEFAULT_WEIGHTS), locked: []
+            });
+            row.students.forEach(function (name, studentIndex) {
+              payload.students.push({
+                id: DB.uid(), classId: classId, name: name, level: DEFAULT_LEVEL,
+                order: stamp + index * 1000 + studentIndex
+              });
+            });
+          });
+          return DB.mergeBackup(payload).then(function (result) {
+            addedStudents += result.studentsAdded;
+            addedClasses += result.classesAdded;
+            done += chunk.length;
+            bar.style.width = Math.round((done / rows.length) * 100) + '%';
+            hint.textContent = 'خلص ' + done + ' من ' + rows.length + ' فصل — ' + addedStudents + ' طالب';
+          });
+        });
+      });
+
+      chain.then(function () {
+        return Promise.all([DB.getClasses(), DB.getStudents()]).then(function (res) {
+          state.classes = res[0];
+          state.students = res[1];
+          if (!state.activeClassId || !state.classes.some(function (c) { return c.id === state.activeClassId; })) {
+            state.activeClassId = state.classes.length ? state.classes[0].id : null;
+            if (state.activeClassId) localStorage.setItem(STORE_KEY, state.activeClassId);
+          }
+          closeModal();
+          renderAll();
+          showView('classes');
+          toast('تم استيراد ' + addedStudents + ' طالب في ' + (rows.length - addedClasses) + ' فصل' +
+            (addedClasses ? '، و' + addedClasses + ' فصل جديد' : ''));
+        });
+      }).catch(function (err) { toast('فشل الاستيراد: ' + err.message); });
+    });
+  }
+
   /* ------------------------- النسخ الاحتياطي ------------------------- */
   function backupNow() {
     DB.exportBackup().then(function (data) {
@@ -2919,6 +3172,16 @@ window.__SINGLE_FILE__ = true;
     $('#btnPrint').addEventListener('click', printSheet);
     $('#btnSheetJson').addEventListener('click', backupNow);
     $('#btnBackup').addEventListener('click', backupNow);
+
+    var classesBtn = $('#btnImportClasses');
+    var classesInput = $('#classesInput');
+    if (classesBtn && classesInput) {
+      classesBtn.addEventListener('click', function () { classesInput.click(); });
+      classesInput.addEventListener('change', function () {
+        openSchoolExcelImport(classesInput.files[0]);
+        classesInput.value = '';
+      });
+    }
 
     var seedBtn = $('#btnSeedClasses');
     if (seedBtn) {
