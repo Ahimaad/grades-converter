@@ -305,6 +305,27 @@ main{padding:16px 16px 8px}
 }
 .chip-lv.is-on{background:var(--brand);border-color:var(--brand);color:#fff}
 
+.marks-field{margin-top:2px}
+.marks-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mark-cell{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;
+  border:1px solid var(--line);background:#fff;
+}
+.mark-cell > span{flex:1;min-width:0;font-size:13px;font-weight:700;color:var(--muted)}
+.mark-cell input{
+  width:52px;height:40px;padding:0;text-align:center;border-radius:9px;border:1px solid var(--line);
+  background:var(--surface-2);font-size:16px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--brand);
+}
+.mark-cell input:focus{outline:2px solid var(--brand);outline-offset:1px;background:#fff}
+.mark-cell small{font-size:11px;color:var(--muted);font-weight:600}
+.marks-grid.is-custom .mark-cell{border-color:#cfe2dc;background:var(--brand-soft)}
+.link-btn{
+  margin-top:8px;background:none;border:0;padding:4px 0;color:var(--brand);
+  font-size:13px;font-weight:700;text-decoration:underline;text-underline-offset:3px;
+}
+.preview-note{margin:8px 0 0;font-size:12px;font-weight:700;color:#8a6212}
+.level-field.is-custom .level-input{border-style:dashed}
+.level-field.is-custom .level-of{color:#8a6212}
 .preview{background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:14px}
 .preview-grid{display:grid;grid-template-columns:1fr auto;gap:6px 10px;font-size:13.5px;font-variant-numeric:tabular-nums}
 .preview-grid span:nth-child(even){font-weight:800;text-align:left}
@@ -695,12 +716,24 @@ window.__SINGLE_FILE__ = true;
     };
   }
 
+  function cleanMarks(value) {
+    if (!value || typeof value !== 'object') return null;
+    var out = {};
+    WEIGHT_KEYS.forEach(function (key) {
+      var n = Number(value[key]);
+      if (!isFinite(n) || n < 0) n = 0;
+      out[key] = Math.round(n * 10) / 10;
+    });
+    return out;
+  }
+
   function cleanStudent(student) {
     return {
       id: student.id || uid(),
       classId: student.classId,
       name: String(student.name || '').trim(),
       level: Math.min(10, Math.max(0, Math.round((Number(student.level) || 0) * 10) / 10)),
+      marks: cleanMarks(student.marks),
       order: typeof student.order === 'number' ? student.order : Date.now(),
       createdAt: student.createdAt || nowISO(),
       updatedAt: nowISO()
@@ -1903,6 +1936,28 @@ window.__SINGLE_FILE__ = true;
     return { level: lv, parts: parts, total: round1(total) };
   }
 
+  // نتيجة الطالب: لو عنده درجات بند بند بنستخدمها، وإلا بنحوّل المستوى
+  function resultFor(student, cls) {
+    var weights = (cls && cls.weights) || DB.DEFAULT_WEIGHTS;
+    var marks = student && student.marks;
+    if (marks) {
+      var parts = {};
+      var sum = 0;
+      COMPONENTS.forEach(function (c) {
+        var max = Number(weights[c.key]) || 0;
+        var value = Math.min(max, Math.max(0, Number(marks[c.key]) || 0));
+        parts[c.key] = round1(value);
+        sum += parts[c.key];
+      });
+      var all = round1(sum);
+      var max2 = classTotal(cls || { total: DB.DEFAULT_TOTAL });
+      return { level: max2 ? round1((all / max2) * LEVEL_MAX) : 0, parts: parts, total: all, custom: true };
+    }
+    var res = convert(student ? student.level : 0, weights);
+    res.custom = false;
+    return res;
+  }
+
   function weightsTotal(weights) {
     return COMPONENTS.reduce(function (sum, c) { return sum + (Number(weights[c.key]) || 0); }, 0);
   }
@@ -1977,7 +2032,7 @@ window.__SINGLE_FILE__ = true;
   function averageOf(list, cls) {
     if (!list.length) return 0;
     var sum = list.reduce(function (acc, student) {
-      return acc + convert(student.level, cls.weights).total;
+      return acc + resultFor(student, cls).total;
     }, 0);
     return round1(sum / list.length);
   }
@@ -2090,7 +2145,7 @@ window.__SINGLE_FILE__ = true;
     empty.hidden = true;
 
     container.innerHTML = filtered.map(function (student) {
-      var result = convert(student.level, cls.weights);
+      var result = resultFor(student, cls);
       var tone = result.level <= 4 ? 'lv-low' : (result.level <= 7 ? 'lv-mid' : 'lv-high');
       return '' +
         '<li class="student-card" data-id="' + esc(student.id) + '">' +
@@ -2100,11 +2155,12 @@ window.__SINGLE_FILE__ = true;
             '</span>' +
             '<span class="student-total ltr"><b>' + fmt(result.total) + '</b><small>/' + classTotal(cls) + '</small></span>' +
           '</button>' +
-          '<label class="level-field ' + tone + '">' +
+          '<label class="level-field ' + tone + (result.custom ? ' is-custom' : '') + '">' +
             '<input class="level-input ltr" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off"' +
               ' value="' + fmt(result.level) + '" data-id="' + esc(student.id) + '"' +
-              ' aria-label="المستوى من ' + LEVEL_MAX + '" />' +
-            '<span class="level-of">من ' + LEVEL_MAX + '</span>' +
+              ' aria-label="المستوى من ' + LEVEL_MAX + '"' +
+              (result.custom ? ' readonly' : '') + ' />' +
+            '<span class="level-of">' + (result.custom ? 'مخصص' : 'من ' + LEVEL_MAX) + '</span>' +
           '</label>' +
         '</li>';
     }).join('');
@@ -2137,8 +2193,9 @@ window.__SINGLE_FILE__ = true;
     if (!student) return null;
     var cls = activeClass();
     var result = convert(level, cls ? cls.weights : DB.DEFAULT_WEIGHTS);
-    var changed = round1(student.level) !== round1(result.level);
+    var changed = round1(student.level) !== round1(result.level) || !!student.marks;
     student.level = result.level;
+    student.marks = null;
 
     var card = document.querySelector('.student-card[data-id="' + id + '"]');
     if (card) {
@@ -2146,12 +2203,16 @@ window.__SINGLE_FILE__ = true;
       if (total) total.textContent = fmt(result.total);
       var field = $('.level-field', card);
       if (field) {
-        field.classList.remove('lv-low', 'lv-mid', 'lv-high');
+        field.classList.remove('lv-low', 'lv-mid', 'lv-high', 'is-custom');
         field.classList.add(toneOf(result.level));
       }
+      var input = $('.level-input', card);
+      if (input) { input.readOnly = false; input.value = fmt(result.level); }
+      var of = $('.level-of', card);
+      if (of) of.textContent = 'من ' + LEVEL_MAX;
     }
     if (changed) {
-      DB.putStudent(Object.assign({}, student, { level: result.level })).catch(function () {});
+      DB.putStudent(Object.assign({}, student, { level: result.level, marks: null })).catch(function () {});
       renderSheet();
     }
     return result;
@@ -2195,7 +2256,7 @@ window.__SINGLE_FILE__ = true;
       '</tr></thead>';
 
     var body = '<tbody>' + list.map(function (student, index) {
-      var result = convert(student.level, cls.weights);
+      var result = resultFor(student, cls);
       return '<tr>' +
         '<td>' + (index + 1) + '</td>' +
         '<td class="name">' + esc(student.name) + '</td>' +
@@ -2338,8 +2399,12 @@ window.__SINGLE_FILE__ = true;
 
     var isNew = !student;
     var draft = student
-      ? { id: student.id, name: student.name, level: student.level, classId: student.classId, order: student.order, createdAt: student.createdAt }
-      : { id: DB.uid(), name: '', level: DEFAULT_LEVEL, classId: cls.id, order: Date.now() };
+      ? {
+        id: student.id, name: student.name, level: student.level,
+        marks: student.marks ? Object.assign({}, student.marks) : null,
+        classId: student.classId, order: student.order, createdAt: student.createdAt
+      }
+      : { id: DB.uid(), name: '', level: DEFAULT_LEVEL, marks: null, classId: cls.id, order: Date.now() };
 
     var body = '' +
       '<label class="field">' +
@@ -2359,6 +2424,20 @@ window.__SINGLE_FILE__ = true;
           }).join('') +
         '</div>' +
       '</div>' +
+      '<div class="field marks-field">' +
+        '<span>أو عدّل كل بند لوحده</span>' +
+        '<div class="marks-grid" id="marksGrid">' +
+          COMPONENTS.map(function (c) {
+            return '<label class="mark-cell">' +
+              '<span>' + esc(c.short) + '</span>' +
+              '<input class="mark-input ltr" type="text" inputmode="decimal" enterkeyhint="next" autocomplete="off"' +
+                ' data-mark="' + c.key + '" aria-label="' + esc(c.label) + '" />' +
+              '<small>من ' + fmt(cls.weights[c.key]) + '</small>' +
+            '</label>';
+          }).join('') +
+        '</div>' +
+        '<button type="button" class="link-btn" data-act="reset-marks">رجّع للتوزيع حسب المستوى</button>' +
+      '</div>' +
       '<div class="preview" id="preview"></div>';
 
     var actions = [{ id: 'save', label: isNew ? 'إضافة الطالب' : 'حفظ', cls: 'btn-primary' }, { id: 'cancel', label: 'إلغاء' }];
@@ -2369,32 +2448,82 @@ window.__SINGLE_FILE__ = true;
     var levelOut = $('#levelOut', root);
     var preview = $('#preview', root);
 
+    var marksGrid = $('#marksGrid', root);
+
+    function syncMarks() {
+      var parts = draft.marks || convert(draft.level, cls.weights).parts;
+      $$('.mark-input', root).forEach(function (input) {
+        var key = input.getAttribute('data-mark');
+        if (document.activeElement !== input) input.value = fmt(parts[key]);
+      });
+      if (marksGrid) marksGrid.classList.toggle('is-custom', !!draft.marks);
+    }
+
     function drawPreview() {
-      var result = convert(draft.level, cls.weights);
-      levelOut.innerHTML = fmt(draft.level) + '<small>من ' + LEVEL_MAX + '</small>';
+      var result = draft.marks
+        ? resultFor({ level: draft.level, marks: draft.marks }, cls)
+        : convert(draft.level, cls.weights);
+      levelOut.innerHTML = fmt(result.level) + '<small>من ' + LEVEL_MAX + '</small>';
       preview.innerHTML =
         '<div class="preview-grid">' +
           COMPONENTS.map(function (c) {
             return '<span>' + esc(c.label) + ' (من ' + fmt(cls.weights[c.key]) + ')</span><span>' + fmt(result.parts[c.key]) + '</span>';
           }).join('') +
         '</div>' +
+        (draft.marks ? '<p class="preview-note">درجات مخصصة بند بند</p>' : '') +
         '<div class="preview-total"><span>المجموع في الكشف</span><span class="ltr"><b>' + fmt(result.total) + '</b> <small>/ ' + classTotal(cls) + '</small></span></div>';
       $$('.chip-lv', root).forEach(function (chip) {
-        chip.classList.toggle('is-on', Number(chip.getAttribute('data-level')) === draft.level);
+        chip.classList.toggle('is-on', Number(chip.getAttribute('data-level')) === round1(result.level));
       });
+      syncMarks();
     }
+
+    function readMarksFromInputs() {
+      var marks = {};
+      $$('.mark-input', root).forEach(function (input) {
+        var key = input.getAttribute('data-mark');
+        var parsed = parseLevelInput(input.value);
+        var max = Number(cls.weights[key]) || 0;
+        var value = parsed === null || isNaN(parsed) ? 0 : parsed;
+        marks[key] = Math.min(max, Math.max(0, round1(value)));
+      });
+      return marks;
+    }
+
+    root.addEventListener('input', function (event) {
+      var input = event.target.closest('.mark-input');
+      if (!input) return;
+      draft.marks = readMarksFromInputs();
+      drawPreview();
+    });
+
+    root.addEventListener('focusout', function (event) {
+      var input = event.target.closest ? event.target.closest('.mark-input') : null;
+      if (!input) return;
+      draft.marks = readMarksFromInputs();
+      input.value = fmt(draft.marks[input.getAttribute('data-mark')]);
+      drawPreview();
+    });
 
     root.addEventListener('click', function (event) {
       var step = event.target.closest('[data-step]');
       if (step) {
         draft.level = Math.min(LEVEL_MAX, Math.max(0, draft.level + Number(step.getAttribute('data-step'))));
+        draft.marks = null;
         drawPreview();
         return;
       }
       var chip = event.target.closest('[data-level]');
       if (chip) {
         draft.level = Number(chip.getAttribute('data-level'));
+        draft.marks = null;
         drawPreview();
+        return;
+      }
+      if (event.target.closest('[data-act="reset-marks"]')) {
+        draft.marks = null;
+        drawPreview();
+        toast('رجعت للتوزيع حسب المستوى');
         return;
       }
       var button = event.target.closest('[data-act]');
@@ -2423,7 +2552,10 @@ window.__SINGLE_FILE__ = true;
       if (act === 'save') {
         var name = nameInput.value.trim();
         if (!name) { toast('اكتب اسم الطالب الأول'); nameInput.focus(); return; }
-        var record = Object.assign({}, draft, { name: name });
+        var record = Object.assign({}, draft, {
+          name: name,
+          marks: draft.marks ? readMarksFromInputs() : null
+        });
         DB.putStudent(record).then(function (saved) {
           var exists = state.students.some(function (item) { return item.id === saved.id; });
           if (exists) {
@@ -2700,7 +2832,7 @@ window.__SINGLE_FILE__ = true;
     rows.push(headerRow);
 
     list.forEach(function (student, index) {
-      var result = convert(student.level, cls.weights);
+      var result = resultFor(student, cls);
       var row = [{ v: index + 1, s: 5 }, { v: student.name, s: 4 }];
       COMPONENTS.forEach(function (c) { row.push({ v: result.parts[c.key], s: 5 }); });
       row.push({ v: result.total, s: 6 });
@@ -2771,7 +2903,7 @@ window.__SINGLE_FILE__ = true;
 
   function buildPrintHtml(cls, list) {
     var rows = list.map(function (student, index) {
-      var result = convert(student.level, cls.weights);
+      var result = resultFor(student, cls);
       return '<tr>' +
         '<td>' + (index + 1) + '</td>' +
         '<td class="name">' + esc(student.name) + '</td>' +
@@ -3483,6 +3615,7 @@ window.__SINGLE_FILE__ = true;
     $('#studentList').addEventListener('input', function (event) {
       var input = event.target.closest('.level-input');
       if (!input) return;
+      if (input.readOnly) { input.value = input.defaultValue; return; }
       var parsed = parseLevelInput(input.value);
       if (parsed === null) { input.classList.remove('is-bad'); return; }
       if (isNaN(parsed) || parsed > LEVEL_MAX) { input.classList.add('is-bad'); return; }
