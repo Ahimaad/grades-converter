@@ -337,6 +337,11 @@ main{padding:16px 16px 8px}
 .lock-line b{color:#5c4410}
 .wchip.is-locked{background:#fdf6e8;border-color:#e7cf9b;color:#7a5a12}
 .wchip .wtag{font-size:10.5px;font-weight:800;background:var(--accent);color:#fff;border-radius:6px;padding:1px 5px;margin-inline-start:3px}
+.storage-notice{
+  margin:10px 12px 0;padding:10px 12px;border-radius:12px;font-size:12.5px;line-height:1.55;font-weight:600;
+  background:#fdf6e8;color:#7a5a12;border:1px solid #e7cf9b;
+}
+.storage-notice.is-bad{background:var(--danger-soft);color:var(--danger);border-color:#f3c9c5}
 .plan-summary{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
 .plan-summary span{font-size:12.5px;font-weight:700;background:var(--brand-soft);color:var(--brand);border-radius:999px;padding:5px 10px}
 .plan-summary b{font-size:14px}
@@ -443,6 +448,8 @@ main{padding:16px 16px 8px}
       <span id="classMeta" class="class-meta"></span>
     </div>
   </header>
+
+  <div class="storage-notice" id="storageNotice" hidden></div>
 
   <main id="main">
 
@@ -578,16 +585,35 @@ main{padding:16px 16px 8px}
 
 <script>
 window.__SINGLE_FILE__ = true;
-/* ===== محوّل الدرجات — طبقة التخزين (IndexedDB) ===== */
+/* ===== محوّل الدرجات — طبقة التخزين =====
+   IndexedDB أولًا، ولو المتصفح رفضها (وضع التخفي أو بيانات المواقع مقفولة)
+   بننزل على localStorage، ولو ده كمان مقفول بنشتغل في الذاكرة.
+   كل حاجة محمية بـtry/catch عشان التطبيق يفتح في كل الحالات. */
 (function (global) {
   'use strict';
 
   var DB_NAME = 'grades-converter';
   var DB_VERSION = 1;
+  var LOCAL_KEY = 'grades-converter-data';
   var DEFAULT_WEIGHTS = { months: 30, homework: 10, attendance: 10, weekly: 20 };
   var WEIGHT_KEYS = ['months', 'homework', 'attendance', 'weekly'];
-
   var DEFAULT_TOTAL = 70;
+
+  var LETTERS = ['أ', 'ب', 'ج', 'د', 'هـ'];
+  var PRIMARY = ['الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس'];
+  var PRIMARY_SECTIONS = [4, 4, 4, 4, 3, 3];
+  var PREP = ['أولى', 'ثانية', 'ثالثة'];
+  var PREP_SECTIONS = [3, 2];
+
+  /* ------------------------- أدوات مشتركة ------------------------- */
+  function uid() {
+    try {
+      if (global.crypto && global.crypto.randomUUID) return global.crypto.randomUUID();
+    } catch (e) { /* ignore */ }
+    return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function nowISO() { return new Date().toISOString(); }
 
   function cleanLocked(value) {
     if (!Array.isArray(value)) return [];
@@ -600,232 +626,51 @@ window.__SINGLE_FILE__ = true;
     return Math.min(300, Math.max(10, total));
   }
 
-  var dbPromise = null;
-
-  function open() {
-    if (dbPromise) return dbPromise;
-    dbPromise = new Promise(function (resolve, reject) {
-      var req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = function () {
-        var db = req.result;
-        if (!db.objectStoreNames.contains('classes')) {
-          db.createObjectStore('classes', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('students')) {
-          var store = db.createObjectStore('students', { keyPath: 'id' });
-          store.createIndex('classId', 'classId', { unique: false });
-        }
-        if (!db.objectStoreNames.contains('settings')) {
-          db.createObjectStore('settings', { keyPath: 'key' });
-        }
-      };
-      req.onsuccess = function () { resolve(req.result); };
-      req.onerror = function () { reject(req.error); };
-    });
-    return dbPromise;
+  function cleanClass(cls) {
+    return {
+      id: cls.id || uid(),
+      name: String(cls.name || '').trim() || 'فصل',
+      subject: String(cls.subject || '').trim(),
+      total: cleanTotal(cls.total),
+      weights: {
+        months: Number(cls.weights && cls.weights.months) || 0,
+        homework: Number(cls.weights && cls.weights.homework) || 0,
+        attendance: Number(cls.weights && cls.weights.attendance) || 0,
+        weekly: Number(cls.weights && cls.weights.weekly) || 0
+      },
+      locked: cleanLocked(cls.locked),
+      createdAt: cls.createdAt || nowISO(),
+      updatedAt: nowISO()
+    };
   }
 
-  function store(name, mode) {
-    return open().then(function (db) {
-      return db.transaction(name, mode || 'readonly').objectStore(name);
-    });
+  function cleanStudent(student) {
+    return {
+      id: student.id || uid(),
+      classId: student.classId,
+      name: String(student.name || '').trim(),
+      level: Math.min(10, Math.max(0, Math.round(Number(student.level) || 0))),
+      order: typeof student.order === 'number' ? student.order : Date.now(),
+      createdAt: student.createdAt || nowISO(),
+      updatedAt: nowISO()
+    };
   }
 
-  function wrap(request) {
-    return new Promise(function (resolve, reject) {
-      request.onsuccess = function () { resolve(request.result); };
-      request.onerror = function () { reject(request.error); };
+  function sortClasses(list) {
+    return (list || []).slice().sort(function (a, b) {
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
     });
   }
 
-  function uid() {
-    if (global.crypto && global.crypto.randomUUID) return global.crypto.randomUUID();
-    return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  }
-
-  function nowISO() { return new Date().toISOString(); }
-
-  /* ---------- الفصول ---------- */
-  function getClasses() {
-    return store('classes').then(function (s) {
-      return wrap(s.getAll());
-    }).then(function (list) {
-      return list.sort(function (a, b) { return (a.createdAt || '').localeCompare(b.createdAt || ''); });
+  function sortStudents(list) {
+    return (list || []).slice().sort(function (a, b) {
+      var oa = typeof a.order === 'number' ? a.order : 0;
+      var ob = typeof b.order === 'number' ? b.order : 0;
+      if (oa !== ob) return oa - ob;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
     });
   }
 
-  function putClass(cls) {
-    return store('classes', 'readwrite').then(function (s) {
-      var clean = {
-        id: cls.id || uid(),
-        name: String(cls.name || '').trim(),
-        subject: String(cls.subject || '').trim(),
-        weights: {
-          months: Number(cls.weights && cls.weights.months) || 0,
-          homework: Number(cls.weights && cls.weights.homework) || 0,
-          attendance: Number(cls.weights && cls.weights.attendance) || 0,
-          weekly: Number(cls.weights && cls.weights.weekly) || 0
-        },
-        total: cleanTotal(cls.total),
-        locked: cleanLocked(cls.locked),
-        createdAt: cls.createdAt || nowISO(),
-        updatedAt: nowISO()
-      };
-      return wrap(s.put(clean)).then(function () { return clean; });
-    });
-  }
-
-  function deleteClass(id) {
-    return open().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var tx = db.transaction(['classes', 'students'], 'readwrite');
-        tx.objectStore('classes').delete(id);
-        var idx = tx.objectStore('students').index('classId');
-        var cursorReq = idx.openKeyCursor(IDBKeyRange.only(id));
-        cursorReq.onsuccess = function () {
-          var cursor = cursorReq.result;
-          if (cursor) {
-            tx.objectStore('students').delete(cursor.primaryKey);
-            cursor.continue();
-          }
-        };
-        tx.oncomplete = function () { resolve(true); };
-        tx.onerror = function () { reject(tx.error); };
-      });
-    });
-  }
-
-  /* ---------- الطلاب ---------- */
-  function getStudents(classId) {
-    return store('students').then(function (s) {
-      if (classId) return wrap(s.index('classId').getAll(IDBKeyRange.only(classId)));
-      return wrap(s.getAll());
-    }).then(function (list) {
-      return list.sort(function (a, b) {
-        var oa = typeof a.order === 'number' ? a.order : 0;
-        var ob = typeof b.order === 'number' ? b.order : 0;
-        if (oa !== ob) return oa - ob;
-        return (a.createdAt || '').localeCompare(b.createdAt || '');
-      });
-    });
-  }
-
-  function putStudent(student) {
-    return store('students', 'readwrite').then(function (s) {
-      var clean = {
-        id: student.id || uid(),
-        classId: student.classId,
-        name: String(student.name || '').trim(),
-        level: Math.min(10, Math.max(0, Math.round(Number(student.level) || 0))),
-        order: typeof student.order === 'number' ? student.order : Date.now(),
-        createdAt: student.createdAt || nowISO(),
-        updatedAt: nowISO()
-      };
-      return wrap(s.put(clean)).then(function () { return clean; });
-    });
-  }
-
-  function putStudents(list) {
-    return open().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var tx = db.transaction('students', 'readwrite');
-        var store = tx.objectStore('students');
-        var saved = [];
-        list.forEach(function (student, i) {
-          var clean = {
-            id: student.id || uid(),
-            classId: student.classId,
-            name: String(student.name || '').trim(),
-            level: Math.min(10, Math.max(0, Math.round(Number(student.level) || 0))),
-            order: typeof student.order === 'number' ? student.order : Date.now() + i,
-            createdAt: student.createdAt || nowISO(),
-            updatedAt: nowISO()
-          };
-          saved.push(clean);
-          store.put(clean);
-        });
-        tx.oncomplete = function () { resolve(saved); };
-        tx.onerror = function () { reject(tx.error); };
-      });
-    });
-  }
-
-  function deleteStudent(id) {
-    return store('students', 'readwrite').then(function (s) {
-      return wrap(s.delete(id));
-    });
-  }
-
-  /* ---------- الإعدادات ---------- */
-  function getSettings() {
-    return store('settings').then(function (s) {
-      return wrap(s.get('school'));
-    }).then(function (row) {
-      return (row && row.value) || null;
-    });
-  }
-
-  function saveSettings(value) {
-    return store('settings', 'readwrite').then(function (s) {
-      var row = { key: 'school', value: value, updatedAt: nowISO() };
-      return wrap(s.put(row)).then(function () { return value; });
-    });
-  }
-
-  /* ---------- الفصول الدراسية الافتراضية ---------- */
-  var LETTERS = ['أ', 'ب', 'ج', 'د', 'هـ'];
-  var PRIMARY = ['الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس'];
-  var PRIMARY_SECTIONS = [4, 4, 4, 4, 3, 3];
-  var PREP = ['أولى', 'ثانية', 'ثالثة'];
-  var PREP_SECTIONS = [3, 2];
-
-  function defaultClassNames() {
-    var names = [];
-    PRIMARY.forEach(function (ordinal, index) {
-      for (var s = 0; s < PRIMARY_SECTIONS[index]; s++) {
-        names.push(ordinal + ' الابتدائي / ' + LETTERS[s]);
-      }
-    });
-    PREP_SECTIONS.forEach(function (count, index) {
-      for (var s = 0; s < count; s++) {
-        names.push(PREP[index] + ' إعدادي / ' + LETTERS[s]);
-      }
-    });
-    names.push('أولى ثانوي / أ');
-    return names;
-  }
-
-  function seedIfEmpty() {
-    return getClasses().then(function (classes) {
-      if (classes.length) return false;
-      return addDefaultClasses().then(function () { return true; });
-    });
-  }
-
-  /* يضيف الفصول الناقصة بالاسم من غير ما يلمس الموجود */
-  function addDefaultClasses() {
-    return getClasses().then(function (classes) {
-      var existing = {};
-      classes.forEach(function (cls) { existing[normalizeName(cls.name)] = true; });
-      var base = Date.now();
-      var chain = Promise.resolve();
-      var added = 0;
-      defaultClassNames().forEach(function (name, index) {
-        if (existing[normalizeName(name)]) return;
-        chain = chain.then(function () {
-          return putClass({
-            name: name,
-            subject: 'English',
-            weights: Object.assign({}, DEFAULT_WEIGHTS),
-            createdAt: new Date(base + index * 1000).toISOString()
-          }).then(function () { added += 1; });
-        });
-      });
-      return chain.then(function () { return added; });
-    });
-  }
-
-  /* ---------- مطابقة الأسماء ---------- */
   function normalizeName(value) {
     return String(value == null ? '' : value)
       .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
@@ -850,7 +695,336 @@ window.__SINGLE_FILE__ = true;
     return ta === tb;
   }
 
-  /* ---------- النسخ الاحتياطي ---------- */
+  function defaultClassNames() {
+    var names = [];
+    PRIMARY.forEach(function (ordinal, index) {
+      for (var s = 0; s < PRIMARY_SECTIONS[index]; s++) {
+        names.push(ordinal + ' الابتدائي / ' + LETTERS[s]);
+      }
+    });
+    PREP_SECTIONS.forEach(function (count, index) {
+      for (var s = 0; s < count; s++) {
+        names.push(PREP[index] + ' إعدادي / ' + LETTERS[s]);
+      }
+    });
+    names.push('أولى ثانوي / أ');
+    return names;
+  }
+
+  /* ------------------------- المتجر البسيط (localStorage / الذاكرة) ------------------------- */
+  function simpleBackend(persist) {
+    var data = { classes: [], students: [], settings: null };
+
+    function save() {
+      if (!persist) return;
+      try {
+        localStorage.setItem(LOCAL_KEY, JSON.stringify(data));
+      } catch (e) { /* لو الفلوس اتقفلت في النص، منكمل في الذاكرة */ }
+    }
+
+    function load() {
+      if (!persist) return;
+      var raw = localStorage.getItem(LOCAL_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        data.classes = Array.isArray(parsed.classes) ? parsed.classes.map(cleanClass) : [];
+        data.students = Array.isArray(parsed.students) ? parsed.students.map(cleanStudent) : [];
+        data.settings = parsed.settings || null;
+      }
+      localStorage.setItem(LOCAL_KEY + '-probe', '1');
+      localStorage.removeItem(LOCAL_KEY + '-probe');
+    }
+
+    return {
+      kind: persist ? 'local' : 'memory',
+      load: load,
+      getClasses: function () { return Promise.resolve(sortClasses(data.classes)); },
+      putClass: function (cls) {
+        var clean = cleanClass(cls);
+        data.classes = data.classes.filter(function (item) { return item.id !== clean.id; }).concat([clean]);
+        save();
+        return Promise.resolve(clean);
+      },
+      deleteClass: function (id) {
+        data.classes = data.classes.filter(function (item) { return item.id !== id; });
+        data.students = data.students.filter(function (item) { return item.classId !== id; });
+        save();
+        return Promise.resolve(true);
+      },
+      getStudents: function (classId) {
+        var list = classId ? data.students.filter(function (item) { return item.classId === classId; }) : data.students;
+        return Promise.resolve(sortStudents(list));
+      },
+      putStudent: function (student) {
+        var clean = cleanStudent(student);
+        data.students = data.students.filter(function (item) { return item.id !== clean.id; }).concat([clean]);
+        save();
+        return Promise.resolve(clean);
+      },
+      putStudents: function (list) {
+        var saved = (list || []).map(cleanStudent);
+        saved.forEach(function (student) {
+          data.students = data.students.filter(function (item) { return item.id !== student.id; }).concat([student]);
+        });
+        save();
+        return Promise.resolve(saved);
+      },
+      deleteStudent: function (id) {
+        data.students = data.students.filter(function (item) { return item.id !== id; });
+        save();
+        return Promise.resolve(true);
+      },
+      getSettings: function () { return Promise.resolve(data.settings); },
+      saveSettings: function (value) {
+        data.settings = value;
+        save();
+        return Promise.resolve(value);
+      },
+      clearAll: function () {
+        data.classes = [];
+        data.students = [];
+        data.settings = null;
+        save();
+        return Promise.resolve(true);
+      },
+      writeAll: function (classes, students, settings) {
+        data.classes = (classes || []).map(cleanClass);
+        data.students = (students || []).map(cleanStudent);
+        data.settings = settings || null;
+        save();
+        return Promise.resolve(true);
+      },
+      writeMerge: function (classes, students) {
+        (classes || []).map(cleanClass).forEach(function (cls) {
+          data.classes = data.classes.filter(function (item) { return item.id !== cls.id; }).concat([cls]);
+        });
+        (students || []).map(cleanStudent).forEach(function (student) {
+          data.students = data.students.filter(function (item) { return item.id !== student.id; }).concat([student]);
+        });
+        save();
+        return Promise.resolve(true);
+      }
+    };
+  }
+
+  /* ------------------------- متجر IndexedDB ------------------------- */
+  function idbBackend(db) {
+    function store(name, mode) {
+      return db.transaction(name, mode || 'readonly').objectStore(name);
+    }
+    function wrap(request) {
+      return new Promise(function (resolve, reject) {
+        request.onsuccess = function () { resolve(request.result); };
+        request.onerror = function () { reject(request.error); };
+      });
+    }
+    function writeTx(names, work) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(names, 'readwrite');
+        work(tx);
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { reject(tx.error); };
+        tx.onabort = function () { reject(tx.error || new Error('aborted')); };
+      });
+    }
+
+    return {
+      kind: 'idb',
+      getClasses: function () { return wrap(store('classes').getAll()).then(sortClasses); },
+      putClass: function (cls) {
+        var clean = cleanClass(cls);
+        return wrap(store('classes', 'readwrite').put(clean)).then(function () { return clean; });
+      },
+      deleteClass: function (id) {
+        return new Promise(function (resolve, reject) {
+          var tx = db.transaction(['classes', 'students'], 'readwrite');
+          tx.objectStore('classes').delete(id);
+          var cursorReq = tx.objectStore('students').index('classId').openKeyCursor(IDBKeyRange.only(id));
+          cursorReq.onsuccess = function () {
+            var cursor = cursorReq.result;
+            if (cursor) {
+              tx.objectStore('students').delete(cursor.primaryKey);
+              cursor.continue();
+            }
+          };
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { reject(tx.error); };
+        });
+      },
+      getStudents: function (classId) {
+        var request = classId
+          ? store('students').index('classId').getAll(IDBKeyRange.only(classId))
+          : store('students').getAll();
+        return wrap(request).then(sortStudents);
+      },
+      putStudent: function (student) {
+        var clean = cleanStudent(student);
+        return wrap(store('students', 'readwrite').put(clean)).then(function () { return clean; });
+      },
+      putStudents: function (list) {
+        var saved = (list || []).map(cleanStudent);
+        return writeTx('students', function (tx) {
+          var objectStore = tx.objectStore('students');
+          saved.forEach(function (student) { objectStore.put(student); });
+        }).then(function () { return saved; });
+      },
+      deleteStudent: function (id) {
+        return wrap(store('students', 'readwrite').delete(id)).then(function () { return true; });
+      },
+      getSettings: function () {
+        return wrap(store('settings').get('school')).then(function (row) { return (row && row.value) || null; });
+      },
+      saveSettings: function (value) {
+        var row = { key: 'school', value: value, updatedAt: nowISO() };
+        return wrap(store('settings', 'readwrite').put(row)).then(function () { return value; });
+      },
+      clearAll: function () {
+        return writeTx(['classes', 'students', 'settings'], function (tx) {
+          tx.objectStore('classes').clear();
+          tx.objectStore('students').clear();
+          tx.objectStore('settings').clear();
+        });
+      },
+      writeAll: function (classes, students, settings) {
+        var cleanClasses = (classes || []).map(cleanClass);
+        var cleanStudents = (students || []).map(cleanStudent);
+        return writeTx(['classes', 'students', 'settings'], function (tx) {
+          tx.objectStore('classes').clear();
+          tx.objectStore('students').clear();
+          tx.objectStore('settings').clear();
+          cleanClasses.forEach(function (cls) { tx.objectStore('classes').put(cls); });
+          cleanStudents.forEach(function (student) { tx.objectStore('students').put(student); });
+          if (settings) tx.objectStore('settings').put({ key: 'school', value: settings, updatedAt: nowISO() });
+        });
+      },
+      writeMerge: function (classes, students) {
+        var cleanClasses = (classes || []).map(cleanClass);
+        var cleanStudents = (students || []).map(cleanStudent);
+        return writeTx(['classes', 'students'], function (tx) {
+          cleanClasses.forEach(function (cls) { tx.objectStore('classes').put(cls); });
+          cleanStudents.forEach(function (student) { tx.objectStore('students').put(student); });
+        });
+      }
+    };
+  }
+
+  /* ------------------------- اختيار المتجر ------------------------- */
+  var impl = null;
+  var mode = 'pending';
+  var readyPromise = null;
+
+  function ready() {
+    if (readyPromise) return readyPromise;
+    readyPromise = new Promise(function (resolve) {
+      var settled = false;
+
+      function fallback() {
+        if (settled) return;
+        settled = true;
+        try {
+          var local = simpleBackend(true);
+          local.load();
+          impl = local;
+          mode = 'local';
+        } catch (e) {
+          var memory = simpleBackend(false);
+          memory.load();
+          impl = memory;
+          mode = 'memory';
+        }
+        resolve(impl);
+      }
+
+      var timer = setTimeout(fallback, 3500);
+
+      try {
+        if (typeof indexedDB === 'undefined' || !indexedDB) {
+          clearTimeout(timer);
+          fallback();
+          return;
+        }
+        var request = indexedDB.open(DB_NAME, DB_VERSION);
+        request.onupgradeneeded = function () {
+          var database = request.result;
+          if (!database.objectStoreNames.contains('classes')) {
+            database.createObjectStore('classes', { keyPath: 'id' });
+          }
+          if (!database.objectStoreNames.contains('students')) {
+            var students = database.createObjectStore('students', { keyPath: 'id' });
+            students.createIndex('classId', 'classId', { unique: false });
+          }
+          if (!database.objectStoreNames.contains('settings')) {
+            database.createObjectStore('settings', { keyPath: 'key' });
+          }
+        };
+        request.onsuccess = function () {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          impl = idbBackend(request.result);
+          mode = 'idb';
+          resolve(impl);
+        };
+        request.onerror = function () { clearTimeout(timer); fallback(); };
+        request.onblocked = function () { clearTimeout(timer); fallback(); };
+      } catch (e) {
+        clearTimeout(timer);
+        fallback();
+      }
+    });
+    return readyPromise;
+  }
+
+  function call(method) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return ready().then(function (api) {
+      return api[method].apply(api, args);
+    });
+  }
+
+  /* ------------------------- الفصول والطلاب ------------------------- */
+  function getClasses() { return call('getClasses'); }
+  function putClass(cls) { return call('putClass', cls); }
+  function deleteClass(id) { return call('deleteClass', id); }
+  function getStudents(classId) { return call('getStudents', classId); }
+  function putStudent(student) { return call('putStudent', student); }
+  function putStudents(list) { return call('putStudents', list); }
+  function deleteStudent(id) { return call('deleteStudent', id); }
+  function getSettings() { return call('getSettings'); }
+  function saveSettings(value) { return call('saveSettings', value); }
+  function clearAll() { return call('clearAll'); }
+
+  /* ------------------------- التهيئة الأولى ------------------------- */
+  function addDefaultClasses() {
+    return getClasses().then(function (classes) {
+      var existing = {};
+      classes.forEach(function (cls) { existing[normalizeName(cls.name)] = true; });
+      var base = Date.now();
+      var chain = Promise.resolve();
+      var added = 0;
+      defaultClassNames().forEach(function (name, index) {
+        if (existing[normalizeName(name)]) return;
+        chain = chain.then(function () {
+          return putClass({
+            name: name,
+            subject: 'English',
+            weights: Object.assign({}, DEFAULT_WEIGHTS),
+            createdAt: new Date(base + index * 1000).toISOString()
+          }).then(function () { added += 1; });
+        });
+      });
+      return chain.then(function () { return added; });
+    });
+  }
+
+  function seedIfEmpty() {
+    return getClasses().then(function (classes) {
+      if (classes.length) return false;
+      return addDefaultClasses().then(function () { return true; });
+    });
+  }
+
+  /* ------------------------- النسخ الاحتياطي ------------------------- */
   function exportBackup() {
     return Promise.all([getClasses(), getStudents(), getSettings()]).then(function (res) {
       return {
@@ -866,57 +1040,16 @@ window.__SINGLE_FILE__ = true;
 
   function restoreBackup(data) {
     if (!data || !Array.isArray(data.classes) || !Array.isArray(data.students)) {
-      return Promise.reject(new Error('ملف النسخة الاحتياطية غير صالح'));
+      return Promise.reject(new Error('ملف النسخة غير صالح'));
     }
-    return open().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var tx = db.transaction(['classes', 'students', 'settings'], 'readwrite');
-        tx.objectStore('classes').clear();
-        tx.objectStore('students').clear();
-        tx.objectStore('settings').clear();
-
-        data.classes.forEach(function (c) {
-          tx.objectStore('classes').put({
-            id: c.id || uid(),
-            name: String(c.name || '').trim() || 'فصل',
-            subject: String(c.subject || '').trim(),
-            weights: {
-              months: Number(c.weights && c.weights.months) || 0,
-              homework: Number(c.weights && c.weights.homework) || 0,
-              attendance: Number(c.weights && c.weights.attendance) || 0,
-              weekly: Number(c.weights && c.weights.weekly) || 0
-            },
-            total: cleanTotal(c.total),
-            locked: cleanLocked(c.locked),
-            createdAt: c.createdAt || nowISO(),
-            updatedAt: nowISO()
-          });
-        });
-
-        data.students.forEach(function (st) {
-          if (!st || !st.classId) return;
-          tx.objectStore('students').put({
-            id: st.id || uid(),
-            classId: st.classId,
-            name: String(st.name || '').trim(),
-            level: Math.min(10, Math.max(0, Math.round(Number(st.level) || 0))),
-            order: typeof st.order === 'number' ? st.order : Date.now(),
-            createdAt: st.createdAt || nowISO(),
-            updatedAt: nowISO()
-          });
-        });
-
-        if (data.settings && typeof data.settings === 'object') {
-          tx.objectStore('settings').put({ key: 'school', value: data.settings, updatedAt: nowISO() });
-        }
-
-        tx.oncomplete = function () { resolve(true); };
-        tx.onerror = function () { reject(tx.error); };
-      });
-    });
+    var classes = data.classes.map(cleanClass);
+    var students = data.students.filter(function (student) {
+      return student && student.classId;
+    }).map(cleanStudent);
+    var settings = (data.settings && typeof data.settings === 'object') ? data.settings : null;
+    return call('writeAll', classes, students, settings).then(function () { return true; });
   }
 
-  /* ---------- دمج نسخة احتياطية مع الموجود ---------- */
   function mergeBackup(data) {
     if (!data || !Array.isArray(data.classes) || !Array.isArray(data.students)) {
       return Promise.reject(new Error('ملف النسخة غير صالح'));
@@ -927,6 +1060,7 @@ window.__SINGLE_FILE__ = true;
       var map = {};
       var added = 0;
       var matched = 0;
+      var newClasses = [];
 
       data.classes.forEach(function (incoming) {
         var found = null;
@@ -938,21 +1072,17 @@ window.__SINGLE_FILE__ = true;
           matched += 1;
         } else {
           map[incoming.id] = incoming.id || uid();
-          classes.push({
+          var clean = cleanClass({
             id: map[incoming.id],
-            name: String(incoming.name || '').trim() || 'فصل',
-            subject: String(incoming.subject || '').trim(),
-            total: cleanTotal(incoming.total),
-            weights: {
-              months: Number(incoming.weights && incoming.weights.months) || 0,
-              homework: Number(incoming.weights && incoming.weights.homework) || 0,
-              attendance: Number(incoming.weights && incoming.weights.attendance) || 0,
-              weekly: Number(incoming.weights && incoming.weights.weekly) || 0
-            },
-            locked: cleanLocked(incoming.locked),
-            createdAt: incoming.createdAt || nowISO(),
-            updatedAt: nowISO()
+            name: incoming.name,
+            subject: incoming.subject,
+            total: incoming.total,
+            weights: incoming.weights,
+            locked: incoming.locked,
+            createdAt: incoming.createdAt
           });
+          classes.push(clean);
+          newClasses.push(clean);
           added += 1;
         }
       });
@@ -969,51 +1099,28 @@ window.__SINGLE_FILE__ = true;
         var key = classId + '|' + normalizeName(incoming.name);
         if (existingStudents[key]) return;
         existingStudents[key] = true;
-        batch.push({
+        batch.push(cleanStudent({
           id: incoming.id || uid(),
           classId: classId,
-          name: String(incoming.name || '').trim(),
-          level: Math.min(10, Math.max(0, Math.round(Number(incoming.level) || 0))),
+          name: incoming.name,
+          level: incoming.level,
           order: typeof incoming.order === 'number' ? incoming.order : Date.now() + batch.length
-        });
+        }));
       });
 
-      return open().then(function (db) {
-        return new Promise(function (resolve, reject) {
-          var tx = db.transaction(['classes', 'students', 'settings'], 'readwrite');
-          classes.forEach(function (cls) { tx.objectStore('classes').put(cls); });
-          batch.forEach(function (student) {
-            tx.objectStore('students').put({
-              id: student.id, classId: student.classId, name: student.name, level: student.level,
-              order: student.order, createdAt: nowISO(), updatedAt: nowISO()
-            });
-          });
-          tx.oncomplete = function () {
-            resolve({ classesAdded: added, classesMatched: matched, studentsAdded: batch.length });
-          };
-          tx.onerror = function () { reject(tx.error); };
-        });
+      return call('writeMerge', newClasses, batch).then(function () {
+        return { classesAdded: added, classesMatched: matched, studentsAdded: batch.length };
       });
     });
   }
 
-  function clearAll() {
-    return open().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var tx = db.transaction(['classes', 'students', 'settings'], 'readwrite');
-        tx.objectStore('classes').clear();
-        tx.objectStore('students').clear();
-        tx.objectStore('settings').clear();
-        tx.oncomplete = function () { resolve(true); };
-        tx.onerror = function () { reject(tx.error); };
-      });
-    });
-  }
-
+  /* ------------------------- الواجهة ------------------------- */
   global.DB = {
     DEFAULT_WEIGHTS: DEFAULT_WEIGHTS,
     DEFAULT_TOTAL: DEFAULT_TOTAL,
     uid: uid,
+    ready: ready,
+    storageMode: function () { return mode; },
     getClasses: getClasses,
     putClass: putClass,
     deleteClass: deleteClass,
@@ -1026,11 +1133,11 @@ window.__SINGLE_FILE__ = true;
     seedIfEmpty: seedIfEmpty,
     addDefaultClasses: addDefaultClasses,
     defaultClassNames: defaultClassNames,
+    exportBackup: exportBackup,
+    restoreBackup: restoreBackup,
     mergeBackup: mergeBackup,
     sameClassName: sameClass,
     normalizeName: normalizeName,
-    exportBackup: exportBackup,
-    restoreBackup: restoreBackup,
     clearAll: clearAll
   };
 })(window);
@@ -3111,7 +3218,7 @@ window.__SINGLE_FILE__ = true;
           if (!state.activeClassId || !classes.some(function (c) { return c.id === state.activeClassId; })) {
             state.activeClassId = classes.length ? classes[0].id : null;
           }
-          if (state.activeClassId) localStorage.setItem(STORE_KEY, state.activeClassId);
+          if (state.activeClassId) { try { localStorage.setItem(STORE_KEY, state.activeClassId); } catch (e) { /* ignore */ } }
           return Promise.all([DB.getStudents(), DB.getSettings()]);
         }).then(function (res) {
           state.students = res[0];
@@ -3159,7 +3266,7 @@ window.__SINGLE_FILE__ = true;
 
     $('#classSelect').addEventListener('change', function (event) {
       state.activeClassId = event.target.value;
-      localStorage.setItem(STORE_KEY, state.activeClassId);
+      try { localStorage.setItem(STORE_KEY, state.activeClassId); } catch (e) { /* ignore */ }
       state.query = '';
       $('#searchInput').value = '';
       renderAll();
@@ -3353,33 +3460,105 @@ window.__SINGLE_FILE__ = true;
   }
 
   /* ------------------------- البدء ------------------------- */
+  var STORAGE_NOTICE = {
+    idb: '',
+    local: 'التخزين في المتصفح شغال بنسخة أبسط (localStorage) — بياناتك هتتحفظ على الجهاز.',
+    memory: 'المتصفح قافل التخزين، فالبيانات مش هتتحفظ بعد ما تقفل الصفحة. عشان تحفظها: افتح التطبيق في وضع عادي (مش التخفي)، ومن قائمة كروم اختار الإعدادات ← إعدادات المواقع ← ملفات تعريف الارتباط ← اسمح بالكل، وبعد كده اعمل تحديث للصفحة.'
+  };
+
+  function renderStorageNotice() {
+    var box = $('#storageNotice');
+    if (!box) return;
+    var mode = DB.storageMode();
+    var text = STORAGE_NOTICE[mode] || '';
+    if (!text) { box.hidden = true; box.textContent = ''; return; }
+    box.hidden = false;
+    box.className = 'storage-notice' + (mode === 'memory' ? ' is-bad' : '');
+    box.textContent = text;
+
+    var label = $('#cacheState');
+    if (label && mode !== 'idb') {
+      label.textContent = mode === 'memory'
+        ? 'حالة التخزين: الذاكرة فقط — البيانات تروح مع إغلاق الصفحة'
+        : 'حالة التخزين: localStorage (نسخة أبسط)';
+    }
+  }
+
+  function bootWithDefaults() {
+    // الافتراضيات بتتحمّل من الكود، مش من التخزين، عشان الهيدر يظهر في كل الحالات
+    state.settings = Object.assign({}, DEFAULT_SETTINGS);
+    state.classes = DB.defaultClassNames().map(function (name, index) {
+      return {
+        id: 'seed-' + index,
+        name: name,
+        subject: 'English',
+        total: DB.DEFAULT_TOTAL,
+        weights: Object.assign({}, DB.DEFAULT_WEIGHTS),
+        locked: [],
+        createdAt: new Date(Date.now() + index * 1000).toISOString()
+      };
+    });
+    state.students = [];
+    state.activeClassId = state.classes[0] ? state.classes[0].id : null;
+    renderAll();
+    showView('students');
+    renderStorageNotice();
+  }
+
   function init() {
     bindEvents();
     updateNet();
 
-    DB.seedIfEmpty()
-      .then(function () {
-        return Promise.all([DB.getClasses(), DB.getStudents(), DB.getSettings()]);
-      })
-      .then(function (result) {
-        state.classes = result[0];
-        state.students = result[1];
-        var stored = result[2];
-        state.settings = Object.assign({}, DEFAULT_SETTINGS, stored || {});
-        if (!stored) DB.saveSettings(state.settings);
+    var finished = false;
 
-        var savedId = null;
-        try { savedId = localStorage.getItem(STORE_KEY); } catch (e) { savedId = null; }
-        var exists = state.classes.some(function (cls) { return cls.id === savedId; });
-        state.activeClassId = exists ? savedId : (state.classes[0] ? state.classes[0].id : null);
+    function finish(ok) {
+      if (finished) return;
+      finished = true;
+      renderStorageNotice();
+      registerSW();
+    }
 
-        renderAll();
-        showView('students');
-        registerSW();
-      })
-      .catch(function (err) {
-        toast('مشكلة في التخزين: ' + (err && err.message ? err.message : err));
-      });
+    // لو التخزين اتأخر أو فشل، بنعرض التطبيق بالافتراضيات على طول
+    var guard = setTimeout(function () {
+      if (!finished) bootWithDefaults();
+    }, 4000);
+
+    try {
+      DB.ready()
+        .then(function () { return DB.seedIfEmpty(); })
+        .then(function () {
+          return Promise.all([DB.getClasses(), DB.getStudents(), DB.getSettings()]);
+        })
+        .then(function (result) {
+          if (finished) return;
+          state.classes = result[0];
+          state.students = result[1];
+          var stored = result[2];
+          state.settings = Object.assign({}, DEFAULT_SETTINGS, stored || {});
+          if (!stored) {
+            DB.saveSettings(state.settings).catch(function () {});
+          }
+
+          var savedId = null;
+          try { savedId = localStorage.getItem(STORE_KEY); } catch (e) { savedId = null; }
+          var exists = state.classes.some(function (cls) { return cls.id === savedId; });
+          state.activeClassId = exists ? savedId : (state.classes[0] ? state.classes[0].id : null);
+
+          clearTimeout(guard);
+          renderAll();
+          showView('students');
+          finish(true);
+        })
+        .catch(function () {
+          clearTimeout(guard);
+          bootWithDefaults();
+          finish(false);
+        });
+    } catch (e) {
+      clearTimeout(guard);
+      bootWithDefaults();
+      finish(false);
+    }
   }
 
   document.addEventListener('DOMContentLoaded', init);
