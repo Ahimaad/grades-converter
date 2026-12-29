@@ -511,6 +511,7 @@ main{padding:16px 16px 8px}
         <button class="btn btn-block" id="btnImport" type="button">استيراد أسماء من Excel</button>
         <button class="btn btn-block" id="btnBackup" type="button">تصدير ملف JSON (كل البيانات)</button>
         <button class="btn btn-block" id="btnRestore" type="button">استيراد نسخة JSON</button>
+        <button class="btn btn-block" id="btnSeedClasses" type="button">إضافة الفصول الدراسية (٢٨ فصل)</button>
         <input type="file" id="restoreInput" accept=".json,application/json" hidden />
         <input type="file" id="importInput" accept=".xlsx,.xlsm,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
         <button class="btn btn-block" id="btnInstall" type="button" hidden>تثبيت التطبيق على الجهاز</button>
@@ -753,14 +754,82 @@ window.__SINGLE_FILE__ = true;
     });
   }
 
-  /* ---------- التهيئة الأولى ---------- */
+  /* ---------- الفصول الدراسية الافتراضية ---------- */
+  var LETTERS = ['أ', 'ب', 'ج', 'د', 'هـ'];
+  var PRIMARY = ['الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس'];
+  var PRIMARY_SECTIONS = [4, 4, 4, 4, 3, 3];
+  var PREP = ['أولى', 'ثانية', 'ثالثة'];
+  var PREP_SECTIONS = [3, 2];
+
+  function defaultClassNames() {
+    var names = [];
+    PRIMARY.forEach(function (ordinal, index) {
+      for (var s = 0; s < PRIMARY_SECTIONS[index]; s++) {
+        names.push(ordinal + ' الابتدائي / ' + LETTERS[s]);
+      }
+    });
+    PREP_SECTIONS.forEach(function (count, index) {
+      for (var s = 0; s < count; s++) {
+        names.push(PREP[index] + ' إعدادي / ' + LETTERS[s]);
+      }
+    });
+    names.push('أولى ثانوي / أ');
+    return names;
+  }
+
   function seedIfEmpty() {
     return getClasses().then(function (classes) {
       if (classes.length) return false;
-      return putClass({ name: 'الفصل الأول', weights: Object.assign({}, DEFAULT_WEIGHTS) }).then(function () {
-        return true;
-      });
+      return addDefaultClasses().then(function () { return true; });
     });
+  }
+
+  /* يضيف الفصول الناقصة بالاسم من غير ما يلمس الموجود */
+  function addDefaultClasses() {
+    return getClasses().then(function (classes) {
+      var existing = {};
+      classes.forEach(function (cls) { existing[normalizeName(cls.name)] = true; });
+      var base = Date.now();
+      var chain = Promise.resolve();
+      var added = 0;
+      defaultClassNames().forEach(function (name, index) {
+        if (existing[normalizeName(name)]) return;
+        chain = chain.then(function () {
+          return putClass({
+            name: name,
+            subject: 'English',
+            weights: Object.assign({}, DEFAULT_WEIGHTS),
+            createdAt: new Date(base + index * 1000).toISOString()
+          }).then(function () { added += 1; });
+        });
+      });
+      return chain.then(function () { return added; });
+    });
+  }
+
+  /* ---------- مطابقة الأسماء ---------- */
+  function normalizeName(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
+      .replace(/[أإآٱ]/g, 'ا')
+      .replace(/ى/g, 'ي')
+      .replace(/ة/g, 'ه')
+      .replace(/الصف|صف/g, '')
+      .replace(/[\/\\|\-–—_.,:;()\[\]]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function sameClass(a, b) {
+    var na = normalizeName(a);
+    var nb = normalizeName(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    if (na.indexOf(nb) > -1 || nb.indexOf(na) > -1) return true;
+    var ta = na.split(' ').sort().join(' ');
+    var tb = nb.split(' ').sort().join(' ');
+    return ta === tb;
   }
 
   /* ---------- النسخ الاحتياطي ---------- */
@@ -829,6 +898,87 @@ window.__SINGLE_FILE__ = true;
     });
   }
 
+  /* ---------- دمج نسخة احتياطية مع الموجود ---------- */
+  function mergeBackup(data) {
+    if (!data || !Array.isArray(data.classes) || !Array.isArray(data.students)) {
+      return Promise.reject(new Error('ملف النسخة غير صالح'));
+    }
+    return Promise.all([getClasses(), getStudents()]).then(function (res) {
+      var classes = res[0].slice();
+      var students = res[1].slice();
+      var map = {};
+      var added = 0;
+      var matched = 0;
+
+      data.classes.forEach(function (incoming) {
+        var found = null;
+        for (var i = 0; i < classes.length; i++) {
+          if (sameClass(classes[i].name, incoming.name)) { found = classes[i]; break; }
+        }
+        if (found) {
+          map[incoming.id] = found.id;
+          matched += 1;
+        } else {
+          map[incoming.id] = incoming.id || uid();
+          classes.push({
+            id: map[incoming.id],
+            name: String(incoming.name || '').trim() || 'فصل',
+            subject: String(incoming.subject || '').trim(),
+            total: cleanTotal(incoming.total),
+            weights: {
+              months: Number(incoming.weights && incoming.weights.months) || 0,
+              homework: Number(incoming.weights && incoming.weights.homework) || 0,
+              attendance: Number(incoming.weights && incoming.weights.attendance) || 0,
+              weekly: Number(incoming.weights && incoming.weights.weekly) || 0
+            },
+            locked: cleanLocked(incoming.locked),
+            createdAt: incoming.createdAt || nowISO(),
+            updatedAt: nowISO()
+          });
+          added += 1;
+        }
+      });
+
+      var existingStudents = {};
+      students.forEach(function (student) {
+        existingStudents[student.classId + '|' + normalizeName(student.name)] = true;
+      });
+
+      var batch = [];
+      data.students.forEach(function (incoming) {
+        if (!incoming || !incoming.classId) return;
+        var classId = map[incoming.classId] || incoming.classId;
+        var key = classId + '|' + normalizeName(incoming.name);
+        if (existingStudents[key]) return;
+        existingStudents[key] = true;
+        batch.push({
+          id: incoming.id || uid(),
+          classId: classId,
+          name: String(incoming.name || '').trim(),
+          level: Math.min(10, Math.max(0, Math.round(Number(incoming.level) || 0))),
+          order: typeof incoming.order === 'number' ? incoming.order : Date.now() + batch.length
+        });
+      });
+
+      return open().then(function (db) {
+        return new Promise(function (resolve, reject) {
+          var tx = db.transaction(['classes', 'students', 'settings'], 'readwrite');
+          classes.forEach(function (cls) { tx.objectStore('classes').put(cls); });
+          batch.forEach(function (student) {
+            tx.objectStore('students').put({
+              id: student.id, classId: student.classId, name: student.name, level: student.level,
+              order: student.order, createdAt: nowISO(), updatedAt: nowISO()
+            });
+          });
+          tx.oncomplete = function () {
+            resolve({ classesAdded: added, classesMatched: matched, studentsAdded: batch.length });
+          };
+          tx.onerror = function () { reject(tx.error); };
+        });
+      });
+    });
+  }
+
   function clearAll() {
     return open().then(function (db) {
       return new Promise(function (resolve, reject) {
@@ -856,6 +1006,9 @@ window.__SINGLE_FILE__ = true;
     getSettings: getSettings,
     saveSettings: saveSettings,
     seedIfEmpty: seedIfEmpty,
+    addDefaultClasses: addDefaultClasses,
+    defaultClassNames: defaultClassNames,
+    mergeBackup: mergeBackup,
     exportBackup: exportBackup,
     restoreBackup: restoreBackup,
     clearAll: clearAll
@@ -1326,6 +1479,58 @@ window.__SINGLE_FILE__ = true;
     });
   }
 
+  /* ------------------------- قراءة كل الأوراق ------------------------- */
+  function readSheets(buffer) {
+    return readZip(buffer).then(function (entries) {
+      var shared = [];
+      if (entries['xl/sharedStrings.xml']) {
+        var sharedDoc = parseXml(entryText(entries, 'xl/sharedStrings.xml'));
+        var items = sharedDoc.getElementsByTagName('si');
+        for (var i = 0; i < items.length; i++) shared.push(textOf(items[i]));
+      }
+
+      var rels = {};
+      if (entries['xl/_rels/workbook.xml.rels']) {
+        var relDoc = parseXml(entryText(entries, 'xl/_rels/workbook.xml.rels'));
+        var relNodes = relDoc.getElementsByTagName('Relationship');
+        for (var r = 0; r < relNodes.length; r++) {
+          var relId = relNodes[r].getAttribute('Id');
+          var target = String(relNodes[r].getAttribute('Target') || '');
+          target = target.replace(/^\.\//, '').replace(/^\/?xl\//, '');
+          rels[relId] = 'xl/' + target;
+        }
+      }
+
+      var order = [];
+      if (entries['xl/workbook.xml']) {
+        var wbDoc = parseXml(entryText(entries, 'xl/workbook.xml'));
+        var nodes = wbDoc.getElementsByTagName('sheet');
+        for (var s = 0; s < nodes.length; s++) {
+          var node = nodes[s];
+          var name = node.getAttribute('name') || ('ورقة ' + (s + 1));
+          var rid = node.getAttribute('r:id');
+          var path = rels[rid] || ('xl/worksheets/sheet' + (s + 1) + '.xml');
+          if (entries[path]) order.push({ name: name, path: path });
+        }
+      }
+
+      if (!order.length) {
+        Object.keys(entries).forEach(function (key) {
+          if (/^xl\/worksheets\/sheet\d+\.xml$/.test(key)) {
+            order.push({ name: 'ورقة ' + key.replace(/\D/g, ''), path: key });
+          }
+        });
+        order.sort(function (a, b) { return a.path < b.path ? -1 : 1; });
+      }
+
+      if (!order.length) throw new Error('لم يتم العثور على أوراق عمل داخل الملف');
+
+      return order.map(function (item) {
+        return { name: item.name, rows: parseSheetXml(entryText(entries, item.path), shared) };
+      });
+    });
+  }
+
   /* ------------------------- CSV ------------------------- */
   function parseCsv(text) {
     var clean = text.replace(/^\uFEFF/, '');
@@ -1421,6 +1626,7 @@ window.__SINGLE_FILE__ = true;
   global.GXLSX = {
     write: write,
     readWorkbook: readWorkbook,
+    readSheets: readSheets,
     parseCsv: parseCsv,
     extractNames: extractNames,
     isNameLike: isNameLike,
@@ -2618,27 +2824,65 @@ window.__SINGLE_FILE__ = true;
         toast('الملف ده مش نسخة احتياطية للتطبيق');
         return;
       }
-      confirmDialog({
-        title: 'استعادة نسخة احتياطية',
-        message: 'هيتم استبدال كل البيانات الحالية بـ ' + data.classes.length + ' فصل و' + data.students.length +
-          ' طالب من النسخة. البيانات الحالية هتتمسح.',
-        okText: 'استعادة',
-        danger: true
-      }).then(function (ok) {
-        if (!ok) return;
-        DB.restoreBackup(data).then(function () {
-          return DB.getClasses();
-        }).then(function (classes) {
+      var hasData = state.classes.length > 0 || state.students.length > 0;
+      var body = '' +
+        '<p class="modal-note">الملف فيه <b>' + data.classes.length + '</b> فصل و<b>' + data.students.length + '</b> طالب.</p>' +
+        (hasData
+          ? '<p class="modal-note">عندك دلوقتي <b>' + state.classes.length + '</b> فصل و<b>' + state.students.length + '</b> طالب.</p>'
+          : '') +
+        '<p class="wlock-note">«إضافة للفصول الموجودة» بتحط الأسماء جوه الفصول اللي بنفس الاسم من غير ما تعمل فصول مكررة، ' +
+        'وبتضيف بس الفصول الجديدة اللي مش عندك.</p>';
+
+      var root = openModal({
+        title: 'استيراد نسخة JSON',
+        body: body,
+        actions: [
+          { id: 'merge', label: 'إضافة للفصول الموجودة', cls: 'btn-primary' },
+          { id: 'replace', label: 'استبدال كل البيانات', cls: 'btn-danger' },
+          { id: 'cancel', label: 'إلغاء' }
+        ]
+      });
+
+      function refreshState() {
+        return DB.getClasses().then(function (classes) {
           state.classes = classes;
-          state.activeClassId = classes.length ? classes[0].id : null;
+          if (!state.activeClassId || !classes.some(function (c) { return c.id === state.activeClassId; })) {
+            state.activeClassId = classes.length ? classes[0].id : null;
+          }
           if (state.activeClassId) localStorage.setItem(STORE_KEY, state.activeClassId);
           return Promise.all([DB.getStudents(), DB.getSettings()]);
         }).then(function (res) {
           state.students = res[0];
           state.settings = Object.assign({}, DEFAULT_SETTINGS, res[1] || {});
           renderAll();
-          toast('تمت استعادة النسخة');
-        }).catch(function (err) { toast('فشلت الاستعادة: ' + err.message); });
+        });
+      }
+
+      root.addEventListener('click', function (event) {
+        var button = event.target.closest('[data-act]');
+        if (!button) return;
+        var act = button.getAttribute('data-act');
+        if (act === 'cancel') { closeModal(); return; }
+
+        if (act === 'merge') {
+          closeModal();
+          DB.mergeBackup(data).then(function (result) {
+            return refreshState().then(function () {
+              toast('اتضاف ' + result.studentsAdded + ' طالب في ' + result.classesMatched + ' فصل' +
+                (result.classesAdded ? '، و' + result.classesAdded + ' فصل جديد' : ''));
+            });
+          }).catch(function (err) { toast('فشل الاستيراد: ' + err.message); });
+          return;
+        }
+
+        if (act === 'replace') {
+          closeModal();
+          DB.restoreBackup(data).then(function () {
+            return refreshState();
+          }).then(function () {
+            toast('تم استبدال البيانات');
+          }).catch(function (err) { toast('فشلت الاستعادة: ' + err.message); });
+        }
       });
     };
     reader.onerror = function () { toast('مش قادر أفتح الملف'); };
@@ -2666,6 +2910,23 @@ window.__SINGLE_FILE__ = true;
     $('#btnPrint').addEventListener('click', printSheet);
     $('#btnSheetJson').addEventListener('click', backupNow);
     $('#btnBackup').addEventListener('click', backupNow);
+
+    var seedBtn = $('#btnSeedClasses');
+    if (seedBtn) {
+      seedBtn.addEventListener('click', function () {
+        DB.addDefaultClasses().then(function (added) {
+          return DB.getClasses().then(function (classes) {
+            state.classes = classes;
+            if (!state.activeClassId && classes.length) {
+              state.activeClassId = classes[0].id;
+              localStorage.setItem(STORE_KEY, state.activeClassId);
+            }
+            renderAll();
+            toast(added ? 'تمت إضافة ' + added + ' فصل' : 'كل الفصول موجودة بالفعل');
+          });
+        }).catch(function (err) { toast('مشكلة: ' + err.message); });
+      });
+    }
 
     $('#searchInput').addEventListener('input', function (event) {
       state.query = event.target.value;
