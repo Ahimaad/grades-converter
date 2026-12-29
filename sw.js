@@ -1,7 +1,7 @@
 /* ===== Service Worker لنسخة الصفحة الواحدة على GitHub Pages =====
    الصفحة نفسها بتتجاب من الشبكة الأول (عشان أي تحديث يوصل على طول)،
    والكاش بيشتغل بس لما النت يقطع. */
-var CACHE = 'grades-converter-page-v3';
+var CACHE = 'grades-converter-page-v4';
 var ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', function (event) {
