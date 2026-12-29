@@ -134,8 +134,9 @@ main{padding:16px 16px 8px}
   background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
   box-shadow:var(--shadow);overflow:hidden;
 }
+.student-card{display:flex;align-items:center;gap:0}
 .student-main{
-  width:100%;display:flex;align-items:center;gap:12px;padding:12px 14px;
+  flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:12px 6px 12px 14px;
   background:none;border:0;text-align:right;min-height:64px;
 }
 .student-main:active{background:var(--surface-2)}
@@ -147,6 +148,26 @@ main{padding:16px 16px 8px}
 .level-badge.lv-low{background:#fdecea;color:#9d211a;border-color:#f4cfcb}
 .level-badge.lv-mid{background:#fdf4e3;color:#8a6212;border-color:#f0e0bd}
 .level-badge.lv-high{background:#e6f4ec;color:#186b41;border-color:#c6e4d3}
+
+/* خانة المستوى جنب كل طالب */
+.level-field{
+  flex:none;display:flex;flex-direction:column;align-items:center;gap:3px;
+  padding:10px 12px 10px 4px;cursor:text;
+}
+.level-input{
+  width:58px;height:44px;padding:0;text-align:center;
+  font-size:19px;font-weight:800;font-variant-numeric:tabular-nums;
+  border-radius:12px;border:1px solid #cfe2dc;
+  background:var(--brand-soft);color:var(--brand);
+  -moz-appearance:textfield;
+}
+.level-input::-webkit-outer-spin-button,.level-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.level-input:focus{outline:2px solid var(--brand);outline-offset:1px;background:#fff}
+.level-field.lv-low .level-input{background:#fdecea;color:#9d211a;border-color:#f4cfcb}
+.level-field.lv-mid .level-input{background:#fdf4e3;color:#8a6212;border-color:#f0e0bd}
+.level-field.lv-high .level-input{background:#e6f4ec;color:#186b41;border-color:#c6e4d3}
+.level-input.is-bad{border-color:#d94a3d;background:#fff5f4;color:#9d211a}
+.level-of{font-size:11px;color:var(--muted);font-weight:600}
 .student-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .student-name{font-size:16px;font-weight:700;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .student-sub{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -679,7 +700,7 @@ window.__SINGLE_FILE__ = true;
       id: student.id || uid(),
       classId: student.classId,
       name: String(student.name || '').trim(),
-      level: Math.min(10, Math.max(0, Math.round(Number(student.level) || 0))),
+      level: Math.min(10, Math.max(0, Math.round((Number(student.level) || 0) * 10) / 10)),
       order: typeof student.order === 'number' ? student.order : Date.now(),
       createdAt: student.createdAt || nowISO(),
       updatedAt: nowISO()
@@ -1047,9 +1068,21 @@ window.__SINGLE_FILE__ = true;
     });
   }
 
+  // وضع الاختبارات: فصل واحد فاضي بالاسم القديم (?fresh=1)
+  var FRESH_MODE = (function () {
+    try { return /[?&]fresh=1/.test(String(location.search || '')); } catch (e) { return false; }
+  })();
+
   function seedIfEmpty() {
     return getClasses().then(function (classes) {
       if (classes.length) return false;
+      if (FRESH_MODE) {
+        return putClass({
+          name: 'الفصل الأول',
+          subject: 'English',
+          weights: Object.assign({}, DEFAULT_WEIGHTS)
+        }).then(function () { return true; });
+      }
       return addDefaultClasses().then(function () { return true; });
     });
   }
@@ -2062,16 +2095,66 @@ window.__SINGLE_FILE__ = true;
       return '' +
         '<li class="student-card" data-id="' + esc(student.id) + '">' +
           '<button type="button" class="student-main" data-action="edit" data-id="' + esc(student.id) + '">' +
-            '<span class="level-badge ' + tone + '">' + fmt(result.level) + '</span>' +
             '<span class="student-info">' +
               '<span class="student-name">' + esc(student.name) + '</span>' +
-              '<span class="student-sub">المستوى ' + fmt(result.level) + ' من ' + LEVEL_MAX + '</span>' +
             '</span>' +
             '<span class="student-total ltr"><b>' + fmt(result.total) + '</b><small>/' + classTotal(cls) + '</small></span>' +
-            '<span class="chev">›</span>' +
           '</button>' +
+          '<label class="level-field ' + tone + '">' +
+            '<input class="level-input ltr" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off"' +
+              ' value="' + fmt(result.level) + '" data-id="' + esc(student.id) + '"' +
+              ' aria-label="المستوى من ' + LEVEL_MAX + '" />' +
+            '<span class="level-of">من ' + LEVEL_MAX + '</span>' +
+          '</label>' +
         '</li>';
     }).join('');
+  }
+
+  /* ------------------------- خانة المستوى جنب الاسم ------------------------- */
+  function normalizeDigits(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u0660-\u0669]/g, function (ch) { return String(ch.charCodeAt(0) - 0x0660); })
+      .replace(/[\u06F0-\u06F9]/g, function (ch) { return String(ch.charCodeAt(0) - 0x06F0); })
+      .replace(/[٫,]/g, '.')
+      .replace(/\s+/g, '');
+  }
+
+  // بيرجّع null لو الخانة فاضية، وNaN لو المدخل مش رقم
+  function parseLevelInput(raw) {
+    var text = normalizeDigits(raw);
+    if (!text) return null;
+    if (!/^\d{1,3}(\.\d{0,2})?$/.test(text)) return NaN;
+    var value = Number(text);
+    return isFinite(value) ? value : NaN;
+  }
+
+  function toneOf(level) {
+    return level <= 4 ? 'lv-low' : (level <= 7 ? 'lv-mid' : 'lv-high');
+  }
+
+  function applyStudentLevel(id, level) {
+    var student = state.students.filter(function (item) { return item.id === id; })[0];
+    if (!student) return null;
+    var cls = activeClass();
+    var result = convert(level, cls ? cls.weights : DB.DEFAULT_WEIGHTS);
+    var changed = round1(student.level) !== round1(result.level);
+    student.level = result.level;
+
+    var card = document.querySelector('.student-card[data-id="' + id + '"]');
+    if (card) {
+      var total = $('.student-total b', card);
+      if (total) total.textContent = fmt(result.total);
+      var field = $('.level-field', card);
+      if (field) {
+        field.classList.remove('lv-low', 'lv-mid', 'lv-high');
+        field.classList.add(toneOf(result.level));
+      }
+    }
+    if (changed) {
+      DB.putStudent(Object.assign({}, student, { level: result.level })).catch(function () {});
+      renderSheet();
+    }
+    return result;
   }
 
   function renderSheet() {
@@ -3397,6 +3480,45 @@ window.__SINGLE_FILE__ = true;
       renderStudents();
     });
 
+    $('#studentList').addEventListener('input', function (event) {
+      var input = event.target.closest('.level-input');
+      if (!input) return;
+      var parsed = parseLevelInput(input.value);
+      if (parsed === null) { input.classList.remove('is-bad'); return; }
+      if (isNaN(parsed) || parsed > LEVEL_MAX) { input.classList.add('is-bad'); return; }
+      input.classList.remove('is-bad');
+      applyStudentLevel(input.getAttribute('data-id'), parsed);
+    });
+
+    $('#studentList').addEventListener('focusout', function (event) {
+      var input = event.target.closest ? event.target.closest('.level-input') : null;
+      if (!input) return;
+      var id = input.getAttribute('data-id');
+      var student = state.students.filter(function (item) { return item.id === id; })[0];
+      if (!student) return;
+      var parsed = parseLevelInput(input.value);
+      input.classList.remove('is-bad');
+
+      if (parsed === null) {
+        input.value = fmt(0);
+        applyStudentLevel(id, 0);
+        return;
+      }
+      if (isNaN(parsed)) {
+        input.value = fmt(student.level);
+        toast('المستوى رقم من ٠ لـ' + LEVEL_MAX + ' — رجّعت الرقم القديم');
+        return;
+      }
+      if (parsed > LEVEL_MAX) {
+        input.value = fmt(LEVEL_MAX);
+        applyStudentLevel(id, LEVEL_MAX);
+        toast('أعلى مستوى ' + LEVEL_MAX + ' — خليتها ' + fmt(LEVEL_MAX));
+        return;
+      }
+      input.value = fmt(parsed);
+      applyStudentLevel(id, parsed);
+    });
+
     $('#studentList').addEventListener('click', function (event) {
       var button = event.target.closest('[data-action="edit"]');
       if (!button) return;
@@ -3598,7 +3720,12 @@ window.__SINGLE_FILE__ = true;
   }
 
   // بتحمّل الفصول والطلاب مرة واحدة بس لكل إصدار، وبتمنع التكرار لو الجهاز فيه بيانات قديمة
+  var SEED_OFF = (function () {
+    try { return /[?&](noseed|fresh)=1/.test(String(location.search || '')); } catch (e) { return false; }
+  })();
+
   function applySeedData() {
+    if (SEED_OFF) return Promise.resolve(0);
     var seed = window.SEED_DATA;
     if (!seed || !Array.isArray(seed.classes) || !seed.classes.length) return Promise.resolve(0);
     return Promise.all([DB.getClasses(), DB.getStudents(), DB.getSettings()]).then(function (res) {
@@ -3660,6 +3787,7 @@ window.__SINGLE_FILE__ = true;
 
   // «الفصل الأول» الفاضي اللي فضل من تجربة قديمة
   function removeStrayEmptyClass() {
+    if (SEED_OFF) return Promise.resolve(false);
     var strayKey = DB.normalizeName('الفصل الأول');
     var keep = seedClassList().some(function (cls) { return DB.normalizeName(cls.name) === strayKey; });
     if (keep) return Promise.resolve(false);
@@ -3678,7 +3806,7 @@ window.__SINGLE_FILE__ = true;
   function bootWithDefaults() {
     // الافتراضيات بتتحمّل من الكود، مش من التخزين، عشان الهيدر يظهر في كل الحالات
     state.settings = Object.assign({}, DEFAULT_SETTINGS);
-    state.classes = seedClassList();
+    state.classes = SEED_OFF ? [] : seedClassList();
     if (!state.classes.length) {
       state.classes = DB.defaultClassNames().map(function (name, index) {
         return {
@@ -3694,7 +3822,7 @@ window.__SINGLE_FILE__ = true;
     }
     var knownIds = {};
     state.classes.forEach(function (cls) { knownIds[cls.id] = true; });
-    state.students = seedStudentList().filter(function (st) {
+    state.students = (SEED_OFF ? [] : seedStudentList()).filter(function (st) {
       return knownIds[st.classId];
     }).map(function (st, index) {
       return {
